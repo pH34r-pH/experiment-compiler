@@ -2,13 +2,13 @@
 
 A build recipe is local packaging configuration, not an ontology or a substitute for Croissant or RO-Crate. Accepted profiles are `poc-v1`, which preserves the historical #164 package envelope byte-for-byte; `compiled-experiment-v1`, the first self-contained public reproduction example; and `compiled-experiment-lifecycle-v1`, the plan/attempt profile described below.
 
-Required keys are `buildRecipeVersion` (integer 1), `id` (portable lowercase slug), `title`, `profile`, `manifest`, and nonempty `members`. Each member declares a relative `source` under the recipe directory, archive `path`, SHA-256 `sha256`, and byte `size`. No globs, shell commands, remote fetches or environment expansion are supported. Optional `expectedPackage` pins the complete ZIP hash and size for a compatibility fixture.
+Required keys are `buildRecipeVersion` (integer 1), `id` (portable lowercase slug), `title`, `profile`, `manifest`, and nonempty `members`. Each member declares a relative `source` under the recipe directory, archive `path`, SHA-256 `sha256`, and byte `size`. No globs, shell commands, remote fetches or environment expansion are supported. Optional `expectedPackage` pins either the complete ZIP hash and size for a compatibility fixture (`sha256` and `size`), the digest of the manifest member (`manifestSha256`), or both. The manifest digest does not depend on how the ZIP was DEFLATE-compressed; the ZIP hash does.
 
 Optional source-owned publication metadata `isPartOf` declares navigation membership in a catalog family. It contains exactly `@id`, `@type`, and `name`; the type is `CreativeWork`, the name is nonblank, and the bounded ID uses the canonical `https://experiments.tyharbin.com/#family-{lowercase-slug}` form. It sits alongside `relatedArticles` and is not included in the package manifest or ZIP. Repeated family IDs must use the same name. Equal names with different IDs remain different families, and omission leaves a record ungrouped. This is a catalog navigation label only; it does not assert artifact lineage, revision, supersession, scientific acceptance, or a combined result.
 
 The historical `poc-v1` manifest header uses `schemaVersion`, `packageType`, `status`, `source`, `standards`, and `evidence`. `compiled-experiment-v1` adds an explicit `profile` field and requires `packageType: compiled-experiment` plus `status: reproducible`. The lifecycle profile uses manifest `schemaVersion: 2` and has no overloaded top-level status field. The compiler validates only the packaging envelope, the lifecycle relationships below, and the byte inventory; scientific meaning stays in the packaged standards/protocol/evidence files. Source repository/commit and evidence values are declared input, not independently authenticated by this tool. The compiler derives the complete `members` inventory; callers cannot inject a second generated manifest.
 
-Compilation checks hashes before packaging, preserves raw input bytes, sorts archive paths, emits sorted/indented UTF-8 JSON with a trailing newline, sets every ZIP timestamp to 1980-01-01, uses Unix regular-file mode 0644 and DEFLATE level 9, and omits host paths/times from the package. An existing output is reused only when identical; different output bytes are never silently overwritten. Compression implementations can change output bytes across toolchains, so the POC's historical checksum remains a required gate. The build receipt records Python, zlib and compiler versions separately from the immutable ZIP.
+Compilation checks hashes before packaging, preserves raw input bytes, sorts archive paths, emits sorted/indented UTF-8 JSON with a trailing newline, sets every ZIP timestamp to 1980-01-01, uses Unix regular-file mode 0644 and DEFLATE level 9, and omits host paths/times from the package. An existing output is reused only when identical; different output bytes are never silently overwritten. Compression implementations can change output bytes across toolchains, so the POC's historical checksum remains a required gate; a failed gate reports whether the manifest digest still matches, which tells a toolchain difference from a content change. A recipe that must build on any toolchain pins `manifestSha256` instead. The build receipt records Python, zlib and compiler versions separately from the immutable ZIP.
 
 Verification checks the exact member inventory, digests, sizes and JSON syntax. It rejects duplicate keys, non-finite decoded numbers, unsafe paths, symlinks, encrypted ZIPs, special files, and missing or unlisted members. Compile and verify both reject embedded Git LFS placeholders. Experiment Compiler imposes no format-level member-count, per-file, or total-byte ceiling: those limits are not part of RO-Crate, CWL, ACM artifact evaluation, or the Compiled Experiment scientific contract. Package verification hashes members incrementally from disk. Repository/venue quotas are enforced only by the publication adapter or destination that actually has them. The verifier never extracts files or runs packaged code. Local source directories must not be concurrently modified by an adversary (this is not an operating-system sandbox).
 
@@ -25,7 +25,11 @@ as fullwidth letters, retain distinct names.
 The path policy excludes Unicode control and format characters, surrogate code
 points, and line and paragraph separators. Each component also follows
 [Windows device-name rules](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file),
-including the superscript digits in reserved COM and LPT names.
+including COM0 and LPT0 and the superscript digits in reserved COM and LPT names.
+A component may be at most 255 UTF-8 bytes, the most any mainstream file system
+stores, so a member that passes can be extracted everywhere. The total path
+length is not limited: it depends on where a package is extracted (Windows
+without long-path support allows 260 characters in all).
 
 Verification results and JSON receipts report their strongest check in `verificationBasis`.
 
@@ -33,7 +37,10 @@ Verification results and JSON receipts report their strongest check in `verifica
 | --- | --- |
 | `internal-consistency` | ZIP members match the inventory and hashes declared inside the ZIP. |
 | `reviewed-recipe` | The manifest and member inventory also match the supplied `--recipe`. |
+| `manifest-sha256` | The manifest member's SHA-256 matches `--expected-manifest-sha256` or the recipe's `expectedPackage.manifestSha256`. This identifies the content independently of the ZIP encoding (zlib and zlib-ng compress differently); it does not cover bytes outside the members, such as a ZIP comment or prepended data. |
 | `complete-package-sha256` | The entire ZIP matches `--expected-sha256` or the recipe's `expectedPackage` hash. A recipe pin also checks the ZIP size. |
+
+`--canonical-layout` (library: `canonical_layout=True`) also requires that every byte of the archive belongs to a member or to the directory: it refuses an archive comment, data before the first member or after the end record, gaps between members, data descriptors and ZIP64. Without it an unpinned verification accepts those bytes, because they are not members; with it, any re-encoding of the same members (other compression, order or timestamps) is still accepted, because that is not hidden data.
 
 `matchedReviewedRecipe` and `matchedExpectedPackage` show which checks ran when both references are supplied. A recipe without `expectedPackage` can establish the manifest and member identities while allowing different ZIP encodings. Each receipt retains `scope: package-integrity-only` and `scientificReproduction: not-run`. Authorship, execution authorization, scientific acceptance, and publication each require their own evidence.
 
@@ -46,7 +53,7 @@ declared ZIP sizes before opening members and counts expanded bytes during reads
 Library callers can pass `policy=PackageReadPolicy(...)` to `verify_package`,
 `verify_bytes`, or `run_package`. `PackageReadPolicy` and `ResourcePolicyError`
 are available from `experiment_compiler.archive_policy`. Unset budgets impose
-no additional limit. A `ResourcePolicyError` reports a local refusal and the observed value that exceeded the limit, so the
+no additional limit. `--conservative-budgets` (library: `PackageReadPolicy.conservative()`) starts from a ready-made operator policy for packages from an untrusted source (64 MiB per member, 1 GiB in all, 10,000 members, a 200:1 ratio); explicit flags override it. It is never applied by default, because these ceilings are an operator's local policy, not a property of a valid Compiled Experiment. A `ResourcePolicyError` reports a local refusal and the observed value that exceeded the limit, so the
 caller can retry under an appropriate policy. See [Security](../SECURITY.md)
 for process resource limits and JSON memory considerations.
 

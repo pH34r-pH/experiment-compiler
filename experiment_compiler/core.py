@@ -14,12 +14,14 @@ import platform
 import re
 import shutil
 import stat
+import struct
 import tempfile
+import time
 import unicodedata
 import zipfile
 import zlib
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, NamedTuple
 
 from . import __version__
 from .archive_policy import ArchiveMemberReader, PackageError as PackageError, PackageReadPolicy
@@ -38,9 +40,16 @@ _LFS_VERSION_LINES = {
 }
 _LFS_EXTENSION_LINE = re.compile(rb"ext-[0-9]-[A-Za-z0-9_][A-Za-z0-9_.-]* sha256:[0-9a-f]{64}")
 _UNSAFE_PATH_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
+# Microsoft's naming rules list CON, PRN, AUX, NUL, COM0-COM9 and LPT0-LPT9 (and the superscript digits 1-3) as reserved.  COM0 and
+# LPT0 are the contested part: some Windows builds still create files with those names, but the documented rule reserves them, and a
+# package must extract everywhere, so they are refused.
 _WINDOWS_DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL"} | {
-    prefix + digit for prefix in ("COM", "LPT") for digit in "123456789¹²³"
+    prefix + digit for prefix in ("COM", "LPT") for digit in "0123456789¹²³"
 }
+# No mainstream file system stores a path component longer than this: ext4 and APFS allow 255 UTF-8 bytes, NTFS 255 UTF-16 units
+# (never more than the UTF-8 byte count), so a longer name cannot be extracted anywhere.  Total path length depends on where the
+# package is extracted (Windows without long-path support allows 260 characters in all) and is deliberately not limited here.
+_MAX_PATH_COMPONENT_BYTES = 255
 
 
 def sha256(data: bytes) -> str:
@@ -48,6 +57,13 @@ def sha256(data: bytes) -> str:
 
 
 def canonical(value: Any) -> bytes:
+    """The compiler's own deterministic JSON encoding, which package digests and manifest equality depend on.
+
+    It is ``json.dumps(value, sort_keys=True, indent=2, allow_nan=False)`` plus a trailing newline, encoded as UTF-8.  It is **not**
+    RFC 8785 (JCS): non-ASCII is ``\\u``-escaped, keys sort by code point, floats use Python's repr (``1e+16``, ``-0.0``).  Do not
+    compare its digests with JCS digests.  Changing it would change every package digest, so it is pinned by golden vectors in
+    ``tests/test_canonical_json.py``.
+    """
     return (json.dumps(value, sort_keys=True, indent=2, allow_nan=False) + "\n").encode("utf-8")
 
 
@@ -114,6 +130,8 @@ def safe_path(value: Any) -> str:
         raise PackageError(f"Unsafe or noncanonical relative path: {value!r}")
     if any(p.partition(".")[0].upper() in _WINDOWS_DEVICE_NAMES for p in value.split("/")):
         raise PackageError(f"Nonportable path: {value!r}")
+    if any(len(p.encode("utf-8")) > _MAX_PATH_COMPONENT_BYTES for p in value.split("/")):
+        raise PackageError(f"Nonportable path component (over {_MAX_PATH_COMPONENT_BYTES} bytes): {value[:80]!r}")
     return value
 
 
@@ -263,12 +281,38 @@ def load_recipe(path: Path) -> dict:
             raise PackageError("Recipe member must pin source, path, SHA-256 and size")
         safe_path(item["source"])
     unique_paths([MANIFEST] + [item["path"] for item in members])
-    expected = recipe.get("expectedPackage")
-    if expected is not None and (not isinstance(expected, dict) or set(expected) != {"sha256", "size"} or
-            not _digest(expected["sha256"]) or type(expected["size"]) is not int or
-            expected["size"] <= 0):
-        raise PackageError("Invalid expected package identity")
+    _validate_expected_package(recipe.get("expectedPackage"))
     return recipe
+
+
+def _validate_expected_package(expected: Any) -> None:
+    """``expectedPackage`` pins a complete ZIP (``sha256`` + ``size``, a compatibility gate that depends on the DEFLATE
+    implementation), a portable content identity (``manifestSha256``, the digest of the manifest member, which does not), or both."""
+    if expected is None:
+        return
+    keys = set(expected) if isinstance(expected, dict) else set()
+    if keys not in ({"sha256", "size"}, {"manifestSha256"}, {"sha256", "size", "manifestSha256"}):
+        raise PackageError("Invalid expected package identity")
+    if "sha256" in keys and (not _digest(expected["sha256"]) or type(expected["size"]) is not int or expected["size"] <= 0):
+        raise PackageError("Invalid expected package identity")
+    if "manifestSha256" in keys and not _digest(expected["manifestSha256"]):
+        raise PackageError("Invalid expected package identity")
+
+
+def _complete_pin(recipe: dict | None) -> dict | None:
+    expected = recipe.get("expectedPackage") if recipe else None
+    return expected if expected and "sha256" in expected else None
+
+
+def _manifest_pin(expected_manifest_sha256: str | None, recipe: dict | None) -> str | None:
+    """The manifest digest the caller and the recipe require (they must agree), or None."""
+    expected = recipe.get("expectedPackage") if recipe else None
+    pins = {pin for pin in (expected_manifest_sha256, expected.get("manifestSha256") if expected else None) if pin is not None}
+    if any(not _digest(pin) for pin in pins):
+        raise PackageError("Invalid manifest SHA-256 pin")
+    if len(pins) > 1:
+        raise PackageError("Conflicting manifest SHA-256 pins")
+    return next(iter(pins), None)
 
 
 def manifest_for(recipe: dict) -> dict:
@@ -299,19 +343,66 @@ def _is_git_lfs_pointer(data: bytes | bytearray) -> bool:
             all(_LFS_EXTENSION_LINE.fullmatch(line) for line in lines[1:-2]))
 
 
+def _require_identical(path: Path, data: bytes) -> None:
+    if bounded_read(path) != data:
+        raise PackageError(f"Output already exists with different bytes: {path}")
+
+
+def _publish_without_hard_links(temporary: Path, path: Path, data: bytes, *, wait_seconds: float = 30.0) -> None:
+    """Exclusive publish for a file system without hard links: a lock file serialises writers of one output path.
+
+    ``exists()`` followed by ``os.replace`` alone would be a check-then-act race that can replace another writer's file.  The lock
+    file is created exclusively; while we hold it, nobody else can publish this path.
+    """
+    lock = path.with_name(path.name + ".write-once.lock")
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            break
+        except FileExistsError:
+            if path.exists():  # another writer finished while we waited
+                _require_identical(path, data)
+                return
+            if time.monotonic() >= deadline:
+                raise PackageError(f"Timed out waiting for another writer of {path}; remove a stale {lock.name} if no compile is running") from None
+            time.sleep(0.02)
+    try:
+        if path.exists() or path.is_symlink():
+            _require_identical(path, data)
+        else:
+            os.replace(temporary, path)
+    finally:
+        lock.unlink(missing_ok=True)
+
+
 def write_once(path: Path, data: bytes) -> None:
-    """Idempotent for identical bytes; never overwrite a different existing file."""
+    """Idempotent for identical bytes; never overwrite a different existing file; never expose a partial file.
+
+    The bytes are written and flushed to a temporary file in the destination directory and then published atomically and
+    exclusively (a hard link, or a lock-serialised rename where hard links are unavailable), so a failed or interrupted write leaves
+    no output at all and a retry succeeds.  A killed process can leave ``.write-once-*.tmp`` behind; it is safe to delete when no
+    compile is running.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists() or path.is_symlink():
-        if bounded_read(path) == data:
-            return
-        raise PackageError(f"Output already exists with different bytes: {path}")
+        _require_identical(path, data)
+        return
+    fd, temporary_name = tempfile.mkstemp(prefix=".write-once-", suffix=".tmp", dir=path.parent)
+    temporary = Path(temporary_name)
     try:
-        with path.open("xb") as out:
+        with os.fdopen(fd, "wb") as out:
             out.write(data)
-    except OSError:
-        # Do not remove a path another process may have created.
-        raise
+            out.flush()
+            os.fsync(out.fileno())
+        try:
+            os.link(temporary, path)  # atomic, exclusive, never overwrites
+        except FileExistsError:
+            _require_identical(path, data)
+        except OSError:  # no hard links on this file system
+            _publish_without_hard_links(temporary, path, data)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _zip_info(name: str) -> zipfile.ZipInfo:
@@ -409,6 +500,20 @@ def _publish_file_once(source: Path, output: Path, *, reuse_identical: bool = Tr
         raise
 
 
+def _pin_mismatch(recipe: dict) -> str:
+    """Explain a complete-package pin mismatch: say whether the content identity still matches the manifest pin."""
+    manifest_digest = sha256(canonical(manifest_for(recipe)))
+    pinned = recipe["expectedPackage"].get("manifestSha256")
+    if pinned is None:
+        detail = f"this build's manifestSha256 is {manifest_digest}"
+    elif pinned == manifest_digest:
+        detail = (f"the manifestSha256 {manifest_digest} still matches the pin, so the content identity is intact and only the ZIP "
+                  "encoding differs (a different DEFLATE implementation?)")
+    else:
+        detail = f"the manifestSha256 {manifest_digest} also differs from the pinned {pinned}: the content changed"
+    return f"Built ZIP differs from pinned compatibility target; do not update the target blindly ({detail}; zlib {zlib.ZLIB_RUNTIME_VERSION})"
+
+
 def compile_package(recipe_path: Path, output: Path) -> dict:
     recipe = load_recipe(recipe_path)
     root = recipe_path.parent.resolve()
@@ -420,8 +525,9 @@ def compile_package(recipe_path: Path, output: Path) -> dict:
     use_legacy_assembly = sum(item["size"] for item in recipe["members"]) <= 64 * 1024 * 1024
     if expected is not None or use_legacy_assembly:
         data = _legacy_compatibility_bytes(recipe, root)
-        if expected is not None and (sha256(data), len(data)) != (expected["sha256"], expected["size"]):
-            raise PackageError("Built ZIP differs from pinned compatibility target; do not update the target blindly")
+        complete = _complete_pin(recipe)
+        if complete is not None and (sha256(data), len(data)) != (complete["sha256"], complete["size"]):
+            raise PackageError(_pin_mismatch(recipe))
         report = verify_bytes(data, recipe=recipe)
         write_once(output, data)
     else:
@@ -734,7 +840,7 @@ def _verification_basis(package_sha256: str, package_size: int,
                         expected_sha256: str | None, recipe: dict | None) -> str:
     if expected_sha256 is not None and (not _digest(expected_sha256) or package_sha256 != expected_sha256):
         raise PackageError("Package SHA-256 mismatch")
-    expected = recipe.get("expectedPackage") if recipe else None
+    expected = _complete_pin(recipe)
     if expected and (package_sha256, package_size) != (expected["sha256"], expected["size"]):
         raise PackageError("Package differs from recipe compatibility target")
     if expected or expected_sha256:
@@ -742,15 +848,83 @@ def _verification_basis(package_sha256: str, package_size: int,
     return "reviewed-recipe" if recipe else "internal-consistency"
 
 
+_LOCAL_HEADER = struct.Struct("<4s5H3L2H")  # signature, version, flags, method, time, date, crc, compressed, size, name length, extra length
+_CENTRAL_HEADER = struct.Struct("<4s6H3L5H2L")
+_END_RECORD = struct.Struct("<4s4H2LH")
+
+
+def _validate_canonical_layout(archive: zipfile.ZipFile) -> None:
+    """Refuse an archive in which any byte is not a member or the directory.
+
+    A ZIP may carry bytes that no member accounts for: an archive comment (up to 64 KiB), data before the first member (a
+    self-extracting stub), gaps between members, data after the directory.  Member-level verification cannot see them, so an
+    unpinned ``verify`` accepts them.  This check requires the layout the compiler itself writes: members back to back from
+    offset 0 with no data descriptors, then the central directory, then an end record with no comment, then end of file.
+    ZIP64 archives are refused here (the compiler writes plain ZIP below 4 GiB).
+    """
+    if archive.comment:
+        raise PackageError("Archive carries a comment")
+    stream = archive.fp
+    if stream is None:  # a ZipFile that was closed
+        raise PackageError("Archive is not open")
+    stream.seek(0, os.SEEK_END)
+    size = stream.tell()
+    cursor = 0
+    for info in sorted(archive.infolist(), key=lambda item: item.header_offset):
+        if info.header_offset != cursor:
+            raise PackageError(f"Archive has bytes no member accounts for at offset {cursor}")
+        stream.seek(info.header_offset)
+        raw = stream.read(_LOCAL_HEADER.size)
+        if len(raw) != _LOCAL_HEADER.size:
+            raise PackageError("Truncated member header")
+        signature, _, flags, _, _, _, _, compressed, _, name_length, extra_length = _LOCAL_HEADER.unpack(raw)
+        if signature != b"PK\x03\x04":
+            raise PackageError(f"Bad member header at offset {info.header_offset}")
+        if flags & 0x08:
+            raise PackageError("Member uses a data descriptor, which is not canonical layout")
+        cursor = info.header_offset + _LOCAL_HEADER.size + name_length + extra_length + compressed
+    if cursor != archive.start_dir:
+        raise PackageError(f"Archive has bytes no member accounts for at offset {cursor}")
+    stream.seek(archive.start_dir)
+    for _ in archive.infolist():
+        raw = stream.read(_CENTRAL_HEADER.size)
+        if len(raw) != _CENTRAL_HEADER.size or raw[:4] != b"PK\x01\x02":
+            raise PackageError("Malformed central directory")
+        name_length, extra_length, comment_length = struct.unpack("<3H", raw[28:34])
+        stream.seek(name_length + extra_length + comment_length, os.SEEK_CUR)
+    directory_end = stream.tell()
+    stream.seek(directory_end)
+    end = stream.read(_END_RECORD.size)
+    if len(end) != _END_RECORD.size or end[:4] != b"PK\x05\x06":
+        raise PackageError("Archive is ZIP64 or has bytes after the central directory")
+    if directory_end + _END_RECORD.size != size:
+        raise PackageError("Archive has bytes after its end record")
+
+
+class _Pins(NamedTuple):
+    """The identities a caller pinned: the whole ZIP (hidden bytes included, but DEFLATE-implementation dependent) and the manifest member."""
+
+    sha256: str | None = None
+    manifest_sha256: str | None = None
+
+
 def _verify_archive(archive: zipfile.ZipFile, *, package_sha256: str, package_size: int,
-                    expected_sha256: str | None = None, recipe: dict | None = None,
-                    policy: PackageReadPolicy | None = None) -> dict:
-    basis = _verification_basis(package_sha256, package_size, expected_sha256, recipe)
+                    pins: _Pins = _Pins(), recipe: dict | None = None,
+                    policy: PackageReadPolicy | None = None, canonical_layout: bool = False) -> dict:
+    basis = _verification_basis(package_sha256, package_size, pins.sha256, recipe)
+    manifest_pin = _manifest_pin(pins.manifest_sha256, recipe)
     reader = ArchiveMemberReader(archive, policy)
     infos = archive.infolist()
     _validate_zip_inventory(infos)
+    if canonical_layout:
+        _validate_canonical_layout(archive)
     by_name = {item.filename: item for item in infos}
     manifest_digest, _, manifest_raw = reader.read(by_name[MANIFEST], capture=True)
+    if manifest_pin is not None:
+        if manifest_digest != manifest_pin:
+            raise PackageError("Package manifest SHA-256 mismatch")
+        if basis != "complete-package-sha256":
+            basis = "manifest-sha256"  # a content identity that does not depend on how the ZIP was DEFLATE-encoded
     manifest = json_value(manifest_raw)
     del manifest_raw
     names = set(by_name)
@@ -768,7 +942,7 @@ def _verify_archive(archive: zipfile.ZipFile, *, package_sha256: str, package_si
     lifecycle_projection = None
     if profile == "compiled-experiment-lifecycle-v1":
         lifecycle_projection = validate_lifecycle_crate(documents[metadata_path])
-    if recipe and (profile != recipe["profile"] or manifest != manifest_for(recipe)):
+    if recipe and (profile != recipe["profile"] or canonical(manifest) != canonical(manifest_for(recipe))):
         raise PackageError("Package manifest differs from reviewed recipe")
     agent_projection = validate_agent_profiles(manifest, documents)
 
@@ -792,29 +966,39 @@ def _verify_archive(archive: zipfile.ZipFile, *, package_sha256: str, package_si
 
 
 def verify_package(package: Path, *, expected_sha256: str | None = None,
-                   recipe: dict | None = None, policy: PackageReadPolicy | None = None) -> dict:
-    """Verify from disk, with optional caller-owned archive budgets."""
+                   recipe: dict | None = None, policy: PackageReadPolicy | None = None,
+                   expected_manifest_sha256: str | None = None, canonical_layout: bool = False) -> dict:
+    """Verify from disk, with optional caller-owned archive budgets.
+
+    ``expected_sha256`` pins the complete ZIP (hidden bytes included, but it depends on the DEFLATE implementation);
+    ``expected_manifest_sha256`` pins the manifest member, a content identity that survives re-encoding.
+    ``canonical_layout=True`` additionally refuses any byte no member accounts for (see ``_validate_canonical_layout``).
+    """
     if package.is_symlink() or not package.is_file():
         raise PackageError(f"Expected regular package file: {package}")
     with package.open("rb") as stream:
-        return _verify_file_stream(stream, expected_sha256=expected_sha256, recipe=recipe, policy=policy)
+        return _verify_file_stream(stream, expected_sha256=expected_sha256, recipe=recipe, policy=policy,
+                                   expected_manifest_sha256=expected_manifest_sha256, canonical_layout=canonical_layout)
 
 
 def _verify_file_stream(stream: BinaryIO, *, expected_sha256: str | None = None,
-                        recipe: dict | None = None, policy: PackageReadPolicy | None = None) -> dict:
+                        recipe: dict | None = None, policy: PackageReadPolicy | None = None,
+                        expected_manifest_sha256: str | None = None, canonical_layout: bool = False) -> dict:
     stream.seek(0)
     package_sha, package_size = _hash_stream(stream)
     stream.seek(0)
     try:
         with zipfile.ZipFile(stream) as archive:
             return _verify_archive(archive, package_sha256=package_sha, package_size=package_size,
-                                   expected_sha256=expected_sha256, recipe=recipe, policy=policy)
+                                   pins=_Pins(expected_sha256, expected_manifest_sha256), recipe=recipe, policy=policy,
+                                   canonical_layout=canonical_layout)
     except (zipfile.BadZipFile, KeyError, RuntimeError, NotImplementedError, EOFError, zlib.error) as exc:
         raise PackageError(f"Invalid package: {exc}") from exc
 
 
 def verify_bytes(data: bytes, *, expected_sha256: str | None = None, recipe: dict | None = None,
-                 policy: PackageReadPolicy | None = None) -> dict:
+                 policy: PackageReadPolicy | None = None, expected_manifest_sha256: str | None = None,
+                 canonical_layout: bool = False) -> dict:
     """Compatibility API for callers that already hold package bytes in memory."""
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -822,9 +1006,10 @@ def verify_bytes(data: bytes, *, expected_sha256: str | None = None, recipe: dic
                 archive,
                 package_sha256=sha256(data),
                 package_size=len(data),
-                expected_sha256=expected_sha256,
+                pins=_Pins(expected_sha256, expected_manifest_sha256),
                 recipe=recipe,
                 policy=policy,
+                canonical_layout=canonical_layout,
             )
     except (zipfile.BadZipFile, KeyError, RuntimeError, NotImplementedError, EOFError, zlib.error) as exc:
         raise PackageError(f"Invalid package: {exc}") from exc

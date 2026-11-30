@@ -38,6 +38,18 @@ class PackageReadPolicy:
             if value is not None and (type(value) is not int or value <= 0):
                 raise ValueError(f"{field.name} must be a positive integer")
 
+    @classmethod
+    def conservative(cls) -> PackageReadPolicy:
+        """A starting policy for reading a package from an untrusted source.
+
+        This is an operator's local safety ceiling, not a property of a valid Compiled Experiment (which has no format-level
+        size limit), so it is never applied by default.  It refuses the amplification family where a few kilobytes expand to
+        tens of megabytes of parsed JSON (such a member compresses at several hundred to one) and bounds the work and memory
+        of everything else.  Override any field by constructing the policy yourself, or by passing an explicit limit next to
+        ``--conservative-budgets``.
+        """
+        return cls(max_member_bytes=64 * 1024 * 1024, max_total_bytes=1024 * 1024 * 1024, max_members=10_000, max_compression_ratio=200)
+
     def check_inventory(self, infos: list[ZipInfo]) -> None:
         self._check("max_members", len(infos))
         total = 0

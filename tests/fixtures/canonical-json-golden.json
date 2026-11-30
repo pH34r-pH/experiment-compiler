@@ -1,0 +1,46 @@
+{
+ "astral": {
+  "expected": "{\n  \"s\": \"\\ud83d\\ude00\"\n}\n",
+  "input_json": "{\"s\": \"\\ud83d\\ude00\"}"
+ },
+ "big_int": {
+  "expected": "{\n  \"x\": 1000000000000000000000000000000\n}\n",
+  "input_json": "{\"x\": 1000000000000000000000000000000}"
+ },
+ "bmp_non_ascii": {
+  "expected": "{\n  \"\\u00e9\": \"\\u00fc\"\n}\n",
+  "input_json": "{\"\\u00e9\": \"\\u00fc\"}"
+ },
+ "bool_null": {
+  "expected": "{\n  \"f\": false,\n  \"n\": null,\n  \"t\": true\n}\n",
+  "input_json": "{\"t\": true, \"f\": false, \"n\": null}"
+ },
+ "control": {
+  "expected": "{\n  \"c\": \"\\u0001\\n\\t\"\n}\n",
+  "input_json": "{\"c\": \"\\u0001\\n\\t\"}"
+ },
+ "empty_containers": {
+  "expected": "{\n  \"l\": [],\n  \"o\": {}\n}\n",
+  "input_json": "{\"o\": {}, \"l\": []}"
+ },
+ "float_exponent": {
+  "expected": "{\n  \"x\": 1e+16\n}\n",
+  "input_json": "{\"x\": 1e+16}"
+ },
+ "float_plain": {
+  "expected": "{\n  \"x\": 1.5\n}\n",
+  "input_json": "{\"x\": 1.5}"
+ },
+ "key_order_by_code_point": {
+  "expected": "{\n  \"\\uff5e\": 2,\n  \"\\ud83d\\ude00\": 1\n}\n",
+  "input_json": "{\"\\ud83d\\ude00\": 1, \"\\uff5e\": 2}"
+ },
+ "negative_zero": {
+  "expected": "{\n  \"x\": -0.0\n}\n",
+  "input_json": "{\"x\": -0.0}"
+ },
+ "plain": {
+  "expected": "{\n  \"a\": [\n    1,\n    2\n  ],\n  \"b\": 1\n}\n",
+  "input_json": "{\"b\": 1, \"a\": [1, 2]}"
+ }
+}
