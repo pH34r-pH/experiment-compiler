@@ -25,7 +25,11 @@ as fullwidth letters, retain distinct names.
 The path policy excludes Unicode control and format characters, surrogate code
 points, and line and paragraph separators. Each component also follows
 [Windows device-name rules](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file),
-including the superscript digits in reserved COM and LPT names.
+including COM0 and LPT0 and the superscript digits in reserved COM and LPT names.
+A component may be at most 255 UTF-8 bytes, the most any mainstream file system
+stores, so a member that passes can be extracted everywhere. The total path
+length is not limited: it depends on where a package is extracted (Windows
+without long-path support allows 260 characters in all).
 
 Verification results and JSON receipts report their strongest check in `verificationBasis`.
 

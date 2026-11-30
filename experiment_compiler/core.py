@@ -15,6 +15,7 @@ import re
 import shutil
 import stat
 import tempfile
+import time
 import unicodedata
 import zipfile
 import zlib
@@ -38,9 +39,16 @@ _LFS_VERSION_LINES = {
 }
 _LFS_EXTENSION_LINE = re.compile(rb"ext-[0-9]-[A-Za-z0-9_][A-Za-z0-9_.-]* sha256:[0-9a-f]{64}")
 _UNSAFE_PATH_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
+# Microsoft's naming rules list CON, PRN, AUX, NUL, COM0-COM9 and LPT0-LPT9 (and the superscript digits 1-3) as reserved.  COM0 and
+# LPT0 are the contested part: some Windows builds still create files with those names, but the documented rule reserves them, and a
+# package must extract everywhere, so they are refused.
 _WINDOWS_DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL"} | {
-    prefix + digit for prefix in ("COM", "LPT") for digit in "123456789¹²³"
+    prefix + digit for prefix in ("COM", "LPT") for digit in "0123456789¹²³"
 }
+# No mainstream file system stores a path component longer than this: ext4 and APFS allow 255 UTF-8 bytes, NTFS 255 UTF-16 units
+# (never more than the UTF-8 byte count), so a longer name cannot be extracted anywhere.  Total path length depends on where the
+# package is extracted (Windows without long-path support allows 260 characters in all) and is deliberately not limited here.
+_MAX_PATH_COMPONENT_BYTES = 255
 
 
 def sha256(data: bytes) -> str:
@@ -48,6 +56,13 @@ def sha256(data: bytes) -> str:
 
 
 def canonical(value: Any) -> bytes:
+    """The compiler's own deterministic JSON encoding, which package digests and manifest equality depend on.
+
+    It is ``json.dumps(value, sort_keys=True, indent=2, allow_nan=False)`` plus a trailing newline, encoded as UTF-8.  It is **not**
+    RFC 8785 (JCS): non-ASCII is ``\\u``-escaped, keys sort by code point, floats use Python's repr (``1e+16``, ``-0.0``).  Do not
+    compare its digests with JCS digests.  Changing it would change every package digest, so it is pinned by golden vectors in
+    ``tests/test_canonical_json.py``.
+    """
     return (json.dumps(value, sort_keys=True, indent=2, allow_nan=False) + "\n").encode("utf-8")
 
 
@@ -114,6 +129,8 @@ def safe_path(value: Any) -> str:
         raise PackageError(f"Unsafe or noncanonical relative path: {value!r}")
     if any(p.partition(".")[0].upper() in _WINDOWS_DEVICE_NAMES for p in value.split("/")):
         raise PackageError(f"Nonportable path: {value!r}")
+    if any(len(p.encode("utf-8")) > _MAX_PATH_COMPONENT_BYTES for p in value.split("/")):
+        raise PackageError(f"Nonportable path component (over {_MAX_PATH_COMPONENT_BYTES} bytes): {value[:80]!r}")
     return value
 
 
@@ -299,19 +316,66 @@ def _is_git_lfs_pointer(data: bytes | bytearray) -> bool:
             all(_LFS_EXTENSION_LINE.fullmatch(line) for line in lines[1:-2]))
 
 
+def _require_identical(path: Path, data: bytes) -> None:
+    if bounded_read(path) != data:
+        raise PackageError(f"Output already exists with different bytes: {path}")
+
+
+def _publish_without_hard_links(temporary: Path, path: Path, data: bytes, *, wait_seconds: float = 30.0) -> None:
+    """Exclusive publish for a file system without hard links: a lock file serialises writers of one output path.
+
+    ``exists()`` followed by ``os.replace`` alone would be a check-then-act race that can replace another writer's file.  The lock
+    file is created exclusively; while we hold it, nobody else can publish this path.
+    """
+    lock = path.with_name(path.name + ".write-once.lock")
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            break
+        except FileExistsError:
+            if path.exists():  # another writer finished while we waited
+                _require_identical(path, data)
+                return
+            if time.monotonic() >= deadline:
+                raise PackageError(f"Timed out waiting for another writer of {path}; remove a stale {lock.name} if no compile is running") from None
+            time.sleep(0.02)
+    try:
+        if path.exists() or path.is_symlink():
+            _require_identical(path, data)
+        else:
+            os.replace(temporary, path)
+    finally:
+        lock.unlink(missing_ok=True)
+
+
 def write_once(path: Path, data: bytes) -> None:
-    """Idempotent for identical bytes; never overwrite a different existing file."""
+    """Idempotent for identical bytes; never overwrite a different existing file; never expose a partial file.
+
+    The bytes are written and flushed to a temporary file in the destination directory and then published atomically and
+    exclusively (a hard link, or a lock-serialised rename where hard links are unavailable), so a failed or interrupted write leaves
+    no output at all and a retry succeeds.  A killed process can leave ``.write-once-*.tmp`` behind; it is safe to delete when no
+    compile is running.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists() or path.is_symlink():
-        if bounded_read(path) == data:
-            return
-        raise PackageError(f"Output already exists with different bytes: {path}")
+        _require_identical(path, data)
+        return
+    fd, temporary_name = tempfile.mkstemp(prefix=".write-once-", suffix=".tmp", dir=path.parent)
+    temporary = Path(temporary_name)
     try:
-        with path.open("xb") as out:
+        with os.fdopen(fd, "wb") as out:
             out.write(data)
-    except OSError:
-        # Do not remove a path another process may have created.
-        raise
+            out.flush()
+            os.fsync(out.fileno())
+        try:
+            os.link(temporary, path)  # atomic, exclusive, never overwrites
+        except FileExistsError:
+            _require_identical(path, data)
+        except OSError:  # no hard links on this file system
+            _publish_without_hard_links(temporary, path, data)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _zip_info(name: str) -> zipfile.ZipInfo:
@@ -768,7 +832,7 @@ def _verify_archive(archive: zipfile.ZipFile, *, package_sha256: str, package_si
     lifecycle_projection = None
     if profile == "compiled-experiment-lifecycle-v1":
         lifecycle_projection = validate_lifecycle_crate(documents[metadata_path])
-    if recipe and (profile != recipe["profile"] or manifest != manifest_for(recipe)):
+    if recipe and (profile != recipe["profile"] or canonical(manifest) != canonical(manifest_for(recipe))):
         raise PackageError("Package manifest differs from reviewed recipe")
     agent_projection = validate_agent_profiles(manifest, documents)
 
