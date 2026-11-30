@@ -76,7 +76,8 @@ def _build_parser() -> argparse.ArgumentParser:
     check = commands.add_parser("verify", help="verify ZIP integrity without executing or extracting it")
     check.add_argument("package", type=Path)
     check.add_argument("--recipe", type=Path)
-    check.add_argument("--expected-sha256")
+    check.add_argument("--expected-sha256", help="pin the complete ZIP (depends on the DEFLATE implementation)")
+    check.add_argument("--expected-manifest-sha256", help="pin the manifest member: a content identity that survives re-encoding")
     add_archive_policy_options(check)
 
     _add_trajectory_command(commands)
@@ -190,6 +191,7 @@ def _verify(args: argparse.Namespace) -> dict:
         expected_sha256=args.expected_sha256,
         recipe=recipe,
         policy=archive_policy_from_args(args),
+        expected_manifest_sha256=args.expected_manifest_sha256,
     )
 
 

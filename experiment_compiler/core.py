@@ -280,12 +280,38 @@ def load_recipe(path: Path) -> dict:
             raise PackageError("Recipe member must pin source, path, SHA-256 and size")
         safe_path(item["source"])
     unique_paths([MANIFEST] + [item["path"] for item in members])
-    expected = recipe.get("expectedPackage")
-    if expected is not None and (not isinstance(expected, dict) or set(expected) != {"sha256", "size"} or
-            not _digest(expected["sha256"]) or type(expected["size"]) is not int or
-            expected["size"] <= 0):
-        raise PackageError("Invalid expected package identity")
+    _validate_expected_package(recipe.get("expectedPackage"))
     return recipe
+
+
+def _validate_expected_package(expected: Any) -> None:
+    """``expectedPackage`` pins a complete ZIP (``sha256`` + ``size``, a compatibility gate that depends on the DEFLATE
+    implementation), a portable content identity (``manifestSha256``, the digest of the manifest member, which does not), or both."""
+    if expected is None:
+        return
+    keys = set(expected) if isinstance(expected, dict) else set()
+    if keys not in ({"sha256", "size"}, {"manifestSha256"}, {"sha256", "size", "manifestSha256"}):
+        raise PackageError("Invalid expected package identity")
+    if "sha256" in keys and (not _digest(expected["sha256"]) or type(expected["size"]) is not int or expected["size"] <= 0):
+        raise PackageError("Invalid expected package identity")
+    if "manifestSha256" in keys and not _digest(expected["manifestSha256"]):
+        raise PackageError("Invalid expected package identity")
+
+
+def _complete_pin(recipe: dict | None) -> dict | None:
+    expected = recipe.get("expectedPackage") if recipe else None
+    return expected if expected and "sha256" in expected else None
+
+
+def _manifest_pin(expected_manifest_sha256: str | None, recipe: dict | None) -> str | None:
+    """The manifest digest the caller and the recipe require (they must agree), or None."""
+    expected = recipe.get("expectedPackage") if recipe else None
+    pins = {pin for pin in (expected_manifest_sha256, expected.get("manifestSha256") if expected else None) if pin is not None}
+    if any(not _digest(pin) for pin in pins):
+        raise PackageError("Invalid manifest SHA-256 pin")
+    if len(pins) > 1:
+        raise PackageError("Conflicting manifest SHA-256 pins")
+    return next(iter(pins), None)
 
 
 def manifest_for(recipe: dict) -> dict:
@@ -473,6 +499,20 @@ def _publish_file_once(source: Path, output: Path, *, reuse_identical: bool = Tr
         raise
 
 
+def _pin_mismatch(recipe: dict) -> str:
+    """Explain a complete-package pin mismatch: say whether the content identity still matches the manifest pin."""
+    manifest_digest = sha256(canonical(manifest_for(recipe)))
+    pinned = recipe["expectedPackage"].get("manifestSha256")
+    if pinned is None:
+        detail = f"this build's manifestSha256 is {manifest_digest}"
+    elif pinned == manifest_digest:
+        detail = (f"the manifestSha256 {manifest_digest} still matches the pin, so the content identity is intact and only the ZIP "
+                  "encoding differs (a different DEFLATE implementation?)")
+    else:
+        detail = f"the manifestSha256 {manifest_digest} also differs from the pinned {pinned}: the content changed"
+    return f"Built ZIP differs from pinned compatibility target; do not update the target blindly ({detail}; zlib {zlib.ZLIB_RUNTIME_VERSION})"
+
+
 def compile_package(recipe_path: Path, output: Path) -> dict:
     recipe = load_recipe(recipe_path)
     root = recipe_path.parent.resolve()
@@ -484,8 +524,9 @@ def compile_package(recipe_path: Path, output: Path) -> dict:
     use_legacy_assembly = sum(item["size"] for item in recipe["members"]) <= 64 * 1024 * 1024
     if expected is not None or use_legacy_assembly:
         data = _legacy_compatibility_bytes(recipe, root)
-        if expected is not None and (sha256(data), len(data)) != (expected["sha256"], expected["size"]):
-            raise PackageError("Built ZIP differs from pinned compatibility target; do not update the target blindly")
+        complete = _complete_pin(recipe)
+        if complete is not None and (sha256(data), len(data)) != (complete["sha256"], complete["size"]):
+            raise PackageError(_pin_mismatch(recipe))
         report = verify_bytes(data, recipe=recipe)
         write_once(output, data)
     else:
@@ -798,7 +839,7 @@ def _verification_basis(package_sha256: str, package_size: int,
                         expected_sha256: str | None, recipe: dict | None) -> str:
     if expected_sha256 is not None and (not _digest(expected_sha256) or package_sha256 != expected_sha256):
         raise PackageError("Package SHA-256 mismatch")
-    expected = recipe.get("expectedPackage") if recipe else None
+    expected = _complete_pin(recipe)
     if expected and (package_sha256, package_size) != (expected["sha256"], expected["size"]):
         raise PackageError("Package differs from recipe compatibility target")
     if expected or expected_sha256:
@@ -808,13 +849,19 @@ def _verification_basis(package_sha256: str, package_size: int,
 
 def _verify_archive(archive: zipfile.ZipFile, *, package_sha256: str, package_size: int,
                     expected_sha256: str | None = None, recipe: dict | None = None,
-                    policy: PackageReadPolicy | None = None) -> dict:
+                    policy: PackageReadPolicy | None = None, expected_manifest_sha256: str | None = None) -> dict:
     basis = _verification_basis(package_sha256, package_size, expected_sha256, recipe)
+    manifest_pin = _manifest_pin(expected_manifest_sha256, recipe)
     reader = ArchiveMemberReader(archive, policy)
     infos = archive.infolist()
     _validate_zip_inventory(infos)
     by_name = {item.filename: item for item in infos}
     manifest_digest, _, manifest_raw = reader.read(by_name[MANIFEST], capture=True)
+    if manifest_pin is not None:
+        if manifest_digest != manifest_pin:
+            raise PackageError("Package manifest SHA-256 mismatch")
+        if basis != "complete-package-sha256":
+            basis = "manifest-sha256"  # a content identity that does not depend on how the ZIP was DEFLATE-encoded
     manifest = json_value(manifest_raw)
     del manifest_raw
     names = set(by_name)
@@ -856,29 +903,37 @@ def _verify_archive(archive: zipfile.ZipFile, *, package_sha256: str, package_si
 
 
 def verify_package(package: Path, *, expected_sha256: str | None = None,
-                   recipe: dict | None = None, policy: PackageReadPolicy | None = None) -> dict:
-    """Verify from disk, with optional caller-owned archive budgets."""
+                   recipe: dict | None = None, policy: PackageReadPolicy | None = None,
+                   expected_manifest_sha256: str | None = None) -> dict:
+    """Verify from disk, with optional caller-owned archive budgets.
+
+    ``expected_sha256`` pins the complete ZIP (hidden bytes included, but it depends on the DEFLATE implementation);
+    ``expected_manifest_sha256`` pins the manifest member, a content identity that survives re-encoding.
+    """
     if package.is_symlink() or not package.is_file():
         raise PackageError(f"Expected regular package file: {package}")
     with package.open("rb") as stream:
-        return _verify_file_stream(stream, expected_sha256=expected_sha256, recipe=recipe, policy=policy)
+        return _verify_file_stream(stream, expected_sha256=expected_sha256, recipe=recipe, policy=policy,
+                                   expected_manifest_sha256=expected_manifest_sha256)
 
 
 def _verify_file_stream(stream: BinaryIO, *, expected_sha256: str | None = None,
-                        recipe: dict | None = None, policy: PackageReadPolicy | None = None) -> dict:
+                        recipe: dict | None = None, policy: PackageReadPolicy | None = None,
+                        expected_manifest_sha256: str | None = None) -> dict:
     stream.seek(0)
     package_sha, package_size = _hash_stream(stream)
     stream.seek(0)
     try:
         with zipfile.ZipFile(stream) as archive:
             return _verify_archive(archive, package_sha256=package_sha, package_size=package_size,
-                                   expected_sha256=expected_sha256, recipe=recipe, policy=policy)
+                                   expected_sha256=expected_sha256, recipe=recipe, policy=policy,
+                                   expected_manifest_sha256=expected_manifest_sha256)
     except (zipfile.BadZipFile, KeyError, RuntimeError, NotImplementedError, EOFError, zlib.error) as exc:
         raise PackageError(f"Invalid package: {exc}") from exc
 
 
 def verify_bytes(data: bytes, *, expected_sha256: str | None = None, recipe: dict | None = None,
-                 policy: PackageReadPolicy | None = None) -> dict:
+                 policy: PackageReadPolicy | None = None, expected_manifest_sha256: str | None = None) -> dict:
     """Compatibility API for callers that already hold package bytes in memory."""
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -889,6 +944,7 @@ def verify_bytes(data: bytes, *, expected_sha256: str | None = None, recipe: dic
                 expected_sha256=expected_sha256,
                 recipe=recipe,
                 policy=policy,
+                expected_manifest_sha256=expected_manifest_sha256,
             )
     except (zipfile.BadZipFile, KeyError, RuntimeError, NotImplementedError, EOFError, zlib.error) as exc:
         raise PackageError(f"Invalid package: {exc}") from exc

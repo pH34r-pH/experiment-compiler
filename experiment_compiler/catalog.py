@@ -76,8 +76,8 @@ def describe_recipe(recipe_path: Path) -> dict:
     if recipe["profile"] != "compiled-experiment-v1":
         raise PackageError("describe requires a Compiled Experiment profile")
     expected = recipe.get("expectedPackage")
-    if expected is None:
-        raise PackageError("Publishable compiled-experiment-v1 recipe must pin expectedPackage")
+    if expected is None or "sha256" not in expected:
+        raise PackageError("Publishable compiled-experiment-v1 recipe must pin expectedPackage (the complete ZIP: sha256 and size)")
 
     readme = _text_member(recipe, recipe_path, "experiment/README.md")
     protocol = _text_member(recipe, recipe_path, "experiment/protocol.md")
@@ -125,6 +125,8 @@ def describe_recipe(recipe_path: Path) -> dict:
 def _describe_lifecycle_recipe(recipe: dict, recipe_path: Path) -> dict:
     """Project lifecycle from the source-owned RO-Crate graph, without inference."""
     expected = recipe.get("expectedPackage")
+    if expected is not None and "sha256" not in expected:
+        raise PackageError("Catalog projection needs the complete expectedPackage pin (sha256 and size), not only manifestSha256")
     if expected is not None:
         # Verify every source member and the deterministic package identity before
         # projecting metadata. This prevents a changed .source file from silently
