@@ -9,11 +9,9 @@ from __future__ import annotations
 
 import io
 import json
-import os
 import random
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 import zipfile
@@ -23,6 +21,7 @@ from unittest import mock
 from experiment_compiler import core
 from experiment_compiler.catalog import describe_recipe
 from experiment_compiler.core import PackageError
+from package_pin_helpers import run_cli, stage_example
 
 ROOT = Path(__file__).resolve().parents[1]
 DIGEST_A, DIGEST_B = "a" * 64, "b" * 64
@@ -44,14 +43,7 @@ class StagedTestCase(unittest.TestCase):
         self.dir = Path(self._temp.name)
 
     def stage(self, example: str, **expected) -> Path:
-        destination = self.dir / f"{example}-{random.getrandbits(24):x}"
-        shutil.copytree(ROOT / "examples" / example, destination)
-        path = destination / "experiment.json"
-        if expected:
-            recipe = json.loads(path.read_text(encoding="utf-8"))
-            recipe["expectedPackage"] = expected
-            path.write_text(json.dumps(recipe, indent=2), encoding="utf-8")
-        return path
+        return stage_example(self.dir, example, **expected)
 
 
 def reencode(package: Path, *, stored: bool = False, shuffle: bool = False, comment: bytes = b"", prefix: bytes = b"") -> bytes:
@@ -219,8 +211,7 @@ class CompileWithManifestPinTests(StagedTestCase):
 
 class CommandLineTests(StagedTestCase):
     def run_cli(self, *args: str) -> subprocess.CompletedProcess:
-        env = {**os.environ, "PYTHONPATH": str(ROOT), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
-        return subprocess.run([sys.executable, "-m", "experiment_compiler", *args], capture_output=True, text=True, env=env, cwd=self.dir)
+        return run_cli(self.dir, *args)
 
     def test_verify_accepts_the_manifest_pin_flag(self) -> None:
         recipe_path = self.stage("linear-regression-plan-v1")

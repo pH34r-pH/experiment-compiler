@@ -78,6 +78,8 @@ def _build_parser() -> argparse.ArgumentParser:
     check.add_argument("--recipe", type=Path)
     check.add_argument("--expected-sha256", help="pin the complete ZIP (depends on the DEFLATE implementation)")
     check.add_argument("--expected-manifest-sha256", help="pin the manifest member: a content identity that survives re-encoding")
+    check.add_argument("--canonical-layout", action="store_true",
+                       help="also refuse any byte no member accounts for: archive comment, prepended or trailing data, gaps, data descriptors")
     add_archive_policy_options(check)
 
     _add_trajectory_command(commands)
@@ -192,6 +194,7 @@ def _verify(args: argparse.Namespace) -> dict:
         recipe=recipe,
         policy=archive_policy_from_args(args),
         expected_manifest_sha256=args.expected_manifest_sha256,
+        canonical_layout=args.canonical_layout,
     )
 
 

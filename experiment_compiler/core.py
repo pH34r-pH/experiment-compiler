@@ -14,13 +14,14 @@ import platform
 import re
 import shutil
 import stat
+import struct
 import tempfile
 import time
 import unicodedata
 import zipfile
 import zlib
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, NamedTuple
 
 from . import __version__
 from .archive_policy import ArchiveMemberReader, PackageError as PackageError, PackageReadPolicy
@@ -847,14 +848,76 @@ def _verification_basis(package_sha256: str, package_size: int,
     return "reviewed-recipe" if recipe else "internal-consistency"
 
 
+_LOCAL_HEADER = struct.Struct("<4s5H3L2H")  # signature, version, flags, method, time, date, crc, compressed, size, name length, extra length
+_CENTRAL_HEADER = struct.Struct("<4s6H3L5H2L")
+_END_RECORD = struct.Struct("<4s4H2LH")
+
+
+def _validate_canonical_layout(archive: zipfile.ZipFile) -> None:
+    """Refuse an archive in which any byte is not a member or the directory.
+
+    A ZIP may carry bytes that no member accounts for: an archive comment (up to 64 KiB), data before the first member (a
+    self-extracting stub), gaps between members, data after the directory.  Member-level verification cannot see them, so an
+    unpinned ``verify`` accepts them.  This check requires the layout the compiler itself writes: members back to back from
+    offset 0 with no data descriptors, then the central directory, then an end record with no comment, then end of file.
+    ZIP64 archives are refused here (the compiler writes plain ZIP below 4 GiB).
+    """
+    if archive.comment:
+        raise PackageError("Archive carries a comment")
+    stream = archive.fp
+    if stream is None:  # a ZipFile that was closed
+        raise PackageError("Archive is not open")
+    stream.seek(0, os.SEEK_END)
+    size = stream.tell()
+    cursor = 0
+    for info in sorted(archive.infolist(), key=lambda item: item.header_offset):
+        if info.header_offset != cursor:
+            raise PackageError(f"Archive has bytes no member accounts for at offset {cursor}")
+        stream.seek(info.header_offset)
+        raw = stream.read(_LOCAL_HEADER.size)
+        if len(raw) != _LOCAL_HEADER.size:
+            raise PackageError("Truncated member header")
+        signature, _, flags, _, _, _, _, compressed, _, name_length, extra_length = _LOCAL_HEADER.unpack(raw)
+        if signature != b"PK\x03\x04":
+            raise PackageError(f"Bad member header at offset {info.header_offset}")
+        if flags & 0x08:
+            raise PackageError("Member uses a data descriptor, which is not canonical layout")
+        cursor = info.header_offset + _LOCAL_HEADER.size + name_length + extra_length + compressed
+    if cursor != archive.start_dir:
+        raise PackageError(f"Archive has bytes no member accounts for at offset {cursor}")
+    stream.seek(archive.start_dir)
+    for _ in archive.infolist():
+        raw = stream.read(_CENTRAL_HEADER.size)
+        if len(raw) != _CENTRAL_HEADER.size or raw[:4] != b"PK\x01\x02":
+            raise PackageError("Malformed central directory")
+        name_length, extra_length, comment_length = struct.unpack("<3H", raw[28:34])
+        stream.seek(name_length + extra_length + comment_length, os.SEEK_CUR)
+    directory_end = stream.tell()
+    stream.seek(directory_end)
+    end = stream.read(_END_RECORD.size)
+    if len(end) != _END_RECORD.size or end[:4] != b"PK\x05\x06":
+        raise PackageError("Archive is ZIP64 or has bytes after the central directory")
+    if directory_end + _END_RECORD.size != size:
+        raise PackageError("Archive has bytes after its end record")
+
+
+class _Pins(NamedTuple):
+    """The identities a caller pinned: the whole ZIP (hidden bytes included, but DEFLATE-implementation dependent) and the manifest member."""
+
+    sha256: str | None = None
+    manifest_sha256: str | None = None
+
+
 def _verify_archive(archive: zipfile.ZipFile, *, package_sha256: str, package_size: int,
-                    expected_sha256: str | None = None, recipe: dict | None = None,
-                    policy: PackageReadPolicy | None = None, expected_manifest_sha256: str | None = None) -> dict:
-    basis = _verification_basis(package_sha256, package_size, expected_sha256, recipe)
-    manifest_pin = _manifest_pin(expected_manifest_sha256, recipe)
+                    pins: _Pins = _Pins(), recipe: dict | None = None,
+                    policy: PackageReadPolicy | None = None, canonical_layout: bool = False) -> dict:
+    basis = _verification_basis(package_sha256, package_size, pins.sha256, recipe)
+    manifest_pin = _manifest_pin(pins.manifest_sha256, recipe)
     reader = ArchiveMemberReader(archive, policy)
     infos = archive.infolist()
     _validate_zip_inventory(infos)
+    if canonical_layout:
+        _validate_canonical_layout(archive)
     by_name = {item.filename: item for item in infos}
     manifest_digest, _, manifest_raw = reader.read(by_name[MANIFEST], capture=True)
     if manifest_pin is not None:
@@ -904,36 +967,38 @@ def _verify_archive(archive: zipfile.ZipFile, *, package_sha256: str, package_si
 
 def verify_package(package: Path, *, expected_sha256: str | None = None,
                    recipe: dict | None = None, policy: PackageReadPolicy | None = None,
-                   expected_manifest_sha256: str | None = None) -> dict:
+                   expected_manifest_sha256: str | None = None, canonical_layout: bool = False) -> dict:
     """Verify from disk, with optional caller-owned archive budgets.
 
     ``expected_sha256`` pins the complete ZIP (hidden bytes included, but it depends on the DEFLATE implementation);
     ``expected_manifest_sha256`` pins the manifest member, a content identity that survives re-encoding.
+    ``canonical_layout=True`` additionally refuses any byte no member accounts for (see ``_validate_canonical_layout``).
     """
     if package.is_symlink() or not package.is_file():
         raise PackageError(f"Expected regular package file: {package}")
     with package.open("rb") as stream:
         return _verify_file_stream(stream, expected_sha256=expected_sha256, recipe=recipe, policy=policy,
-                                   expected_manifest_sha256=expected_manifest_sha256)
+                                   expected_manifest_sha256=expected_manifest_sha256, canonical_layout=canonical_layout)
 
 
 def _verify_file_stream(stream: BinaryIO, *, expected_sha256: str | None = None,
                         recipe: dict | None = None, policy: PackageReadPolicy | None = None,
-                        expected_manifest_sha256: str | None = None) -> dict:
+                        expected_manifest_sha256: str | None = None, canonical_layout: bool = False) -> dict:
     stream.seek(0)
     package_sha, package_size = _hash_stream(stream)
     stream.seek(0)
     try:
         with zipfile.ZipFile(stream) as archive:
             return _verify_archive(archive, package_sha256=package_sha, package_size=package_size,
-                                   expected_sha256=expected_sha256, recipe=recipe, policy=policy,
-                                   expected_manifest_sha256=expected_manifest_sha256)
+                                   pins=_Pins(expected_sha256, expected_manifest_sha256), recipe=recipe, policy=policy,
+                                   canonical_layout=canonical_layout)
     except (zipfile.BadZipFile, KeyError, RuntimeError, NotImplementedError, EOFError, zlib.error) as exc:
         raise PackageError(f"Invalid package: {exc}") from exc
 
 
 def verify_bytes(data: bytes, *, expected_sha256: str | None = None, recipe: dict | None = None,
-                 policy: PackageReadPolicy | None = None, expected_manifest_sha256: str | None = None) -> dict:
+                 policy: PackageReadPolicy | None = None, expected_manifest_sha256: str | None = None,
+                 canonical_layout: bool = False) -> dict:
     """Compatibility API for callers that already hold package bytes in memory."""
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -941,10 +1006,10 @@ def verify_bytes(data: bytes, *, expected_sha256: str | None = None, recipe: dic
                 archive,
                 package_sha256=sha256(data),
                 package_size=len(data),
-                expected_sha256=expected_sha256,
+                pins=_Pins(expected_sha256, expected_manifest_sha256),
                 recipe=recipe,
                 policy=policy,
-                expected_manifest_sha256=expected_manifest_sha256,
+                canonical_layout=canonical_layout,
             )
     except (zipfile.BadZipFile, KeyError, RuntimeError, NotImplementedError, EOFError, zlib.error) as exc:
         raise PackageError(f"Invalid package: {exc}") from exc

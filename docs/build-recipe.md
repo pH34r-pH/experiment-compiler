@@ -40,6 +40,8 @@ Verification results and JSON receipts report their strongest check in `verifica
 | `manifest-sha256` | The manifest member's SHA-256 matches `--expected-manifest-sha256` or the recipe's `expectedPackage.manifestSha256`. This identifies the content independently of the ZIP encoding (zlib and zlib-ng compress differently); it does not cover bytes outside the members, such as a ZIP comment or prepended data. |
 | `complete-package-sha256` | The entire ZIP matches `--expected-sha256` or the recipe's `expectedPackage` hash. A recipe pin also checks the ZIP size. |
 
+`--canonical-layout` (library: `canonical_layout=True`) also requires that every byte of the archive belongs to a member or to the directory: it refuses an archive comment, data before the first member or after the end record, gaps between members, data descriptors and ZIP64. Without it an unpinned verification accepts those bytes, because they are not members; with it, any re-encoding of the same members (other compression, order or timestamps) is still accepted, because that is not hidden data.
+
 `matchedReviewedRecipe` and `matchedExpectedPackage` show which checks ran when both references are supplied. A recipe without `expectedPackage` can establish the manifest and member identities while allowing different ZIP encodings. Each receipt retains `scope: package-integrity-only` and `scientificReproduction: not-run`. Authorship, execution authorization, scientific acceptance, and publication each require their own evidence.
 
 Operators can pass `--max-member-bytes`, `--max-total-bytes`, `--max-members`,

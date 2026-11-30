@@ -8,7 +8,6 @@ so the ordinary suite is unaffected; the CI cell installs it.
 from __future__ import annotations
 
 import json
-import shutil
 import tempfile
 import unittest
 import zipfile
@@ -16,6 +15,7 @@ from pathlib import Path
 
 from experiment_compiler import core
 from experiment_compiler.core import PackageError
+from package_pin_helpers import stage_example
 
 try:
     import zlib_ng.zlib_ng as zlib_ng
@@ -46,14 +46,7 @@ class DeflatePortabilityTests(unittest.TestCase):
         self.dir = Path(self._temp.name)
 
     def stage(self, example: str, **expected) -> Path:
-        destination = self.dir / f"{example}-{len(list(self.dir.iterdir()))}"
-        shutil.copytree(ROOT / "examples" / example, destination)
-        path = destination / "experiment.json"
-        if expected:
-            recipe = json.loads(path.read_text(encoding="utf-8"))
-            recipe["expectedPackage"] = expected
-            path.write_text(json.dumps(recipe, indent=2), encoding="utf-8")
-        return path
+        return stage_example(self.dir, example, **expected)
 
     def compile_both(self, example: str) -> tuple[dict, dict, bytes, bytes]:
         recipe = self.stage(example)
