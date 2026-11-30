@@ -51,7 +51,7 @@ declared ZIP sizes before opening members and counts expanded bytes during reads
 Library callers can pass `policy=PackageReadPolicy(...)` to `verify_package`,
 `verify_bytes`, or `run_package`. `PackageReadPolicy` and `ResourcePolicyError`
 are available from `experiment_compiler.archive_policy`. Unset budgets impose
-no additional limit. A `ResourcePolicyError` reports a local refusal and the observed value that exceeded the limit, so the
+no additional limit. `--conservative-budgets` (library: `PackageReadPolicy.conservative()`) starts from a ready-made operator policy for packages from an untrusted source (64 MiB per member, 1 GiB in all, 10,000 members, a 200:1 ratio); explicit flags override it. It is never applied by default, because these ceilings are an operator's local policy, not a property of a valid Compiled Experiment. A `ResourcePolicyError` reports a local refusal and the observed value that exceeded the limit, so the
 caller can retry under an appropriate policy. See [Security](../SECURITY.md)
 for process resource limits and JSON memory considerations.
 
