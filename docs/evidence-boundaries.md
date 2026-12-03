@@ -242,3 +242,28 @@ These regressions establish a packaging boundary. They do not close the real-stu
 workflow acceptance, independent scientific reproduction, source compatibility
 review, or the gated reuse campaign. Historical POC members and retained real Muon
 evidence are unchanged.
+
+## Offline synthetic campaign example
+
+The public fixture [`tests/fixtures/campaign_accounting/source.json`](../tests/fixtures/campaign_accounting/source.json)
+and [`test_campaign_accounting_example.py`](../tests/test_campaign_accounting_example.py)
+show how to account for four issued attempts across two replicates. In the
+first replicate the root attempt failed, its retry was included and a later
+retry produced a measurement that the source excluded. The second replicate
+was interrupted. Each retry counts as an attempt within its original replicate.
+
+The final decision retains the inventory, its digest and a mapping from source
+roles to attempt IDs. Compare those with the coverage record, then open the
+selected and excluded attempt packages to inspect their observations. The
+failed and interrupted dispositions come from the source declaration.
+
+The selected attempt completed successfully. Its primary endpoint failed and
+its secondary endpoint passed, which the synthetic source interpreted as a
+mixed result. The Compiler checks the package bindings and the declared
+accounting. The source owns completeness and scientific interpretation.
+
+Run the fixture offline from a checkout with the runner test prerequisites:
+
+```sh
+python -m unittest discover -s tests -p 'test_campaign_accounting_example.py' -v
+```
