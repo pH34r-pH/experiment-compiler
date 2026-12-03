@@ -760,6 +760,15 @@ class CompilerTests(unittest.TestCase):
         compile_package(prepared / "experiment.json", second)
         self.assertEqual(second.read_bytes(), child.read_bytes())
 
+    def test_prepared_podman_catalog_entry_has_no_attempts(self):
+        catalog = describe_catalog(ROOT / "examples/linear-regression-podman-lifecycle-v1")
+        prepared, = catalog["experiments"]
+        self.assertEqual(prepared["package"]["sha256"],
+                         "279caf239c6e27dcf78093c29c7dd54a5df9c1ff8c906f02c14a42f1b737dcec")
+        self.assertEqual(prepared["lifecycle"]["creativeWorkStatus"], "Draft")
+        self.assertEqual(prepared["lifecycle"]["attemptCount"], 0)
+        self.assertEqual(prepared["executionAttempts"], [])
+
     def test_catalog_discovers_plan_and_published_package_without_registry(self):
         recipes = discover_recipes(ROOT / "examples")
         self.assertEqual(recipes, [ROOT / "examples/linear-regression-frozen-lifecycle-v1/experiment.json",
