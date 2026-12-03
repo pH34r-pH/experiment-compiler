@@ -117,6 +117,12 @@ class ProtocolCoverageTests(unittest.TestCase):
         )
         return attempt, attempt_id, coverage, excluded_sha256
 
+    @staticmethod
+    def write_recipe_member(recipe, source, package_path, content):
+        member = next(member for member in recipe["members"] if member["path"] == package_path)
+        (source / member["source"]).write_bytes(content)
+        member.update(sha256=sha256(content), size=len(content))
+
     def fixture(self, directory, *, wrong_protocol=False, duplicate_obligation=False, result_content=None, obligation_ids=None, protocol_content=None):
         source = directory / "fixture"
         shutil.copytree(ROOT / "examples/linear-regression-plan-v1", source)
@@ -125,11 +131,7 @@ class ProtocolCoverageTests(unittest.TestCase):
         protocol_name = "README.md" if wrong_protocol else "protocol.md"
         protocol_path = source / "source" / protocol_name
         if protocol_content is not None:
-            protocol_path.write_text(protocol_content, encoding="utf-8")
-            for member in recipe["members"]:
-                if member["path"] == f"experiment/{protocol_name}":
-                    raw_protocol = protocol_path.read_bytes()
-                    member.update(sha256=sha256(raw_protocol), size=len(raw_protocol))
+            self.write_recipe_member(recipe, source, f"experiment/{protocol_name}", protocol_content.encode())
         protocol = protocol_path.read_bytes()
         obligation_ids = obligation_ids or [f"primary-{i}" for i in range(4)]
         obligations = {"schema": "compiled-experiment-obligations/v1",
@@ -150,10 +152,7 @@ class ProtocolCoverageTests(unittest.TestCase):
         root["hasPart"].append({"@id": member["path"]})
         crate["@graph"].append({"@id": member["path"], "@type": "File", "name": "Frozen obligations"})
         crate_bytes = (json.dumps(crate, indent=2) + "\n").encode()
-        crate_path.write_bytes(crate_bytes)
-        for existing in recipe["members"]:
-            if existing["path"] == "ro-crate-metadata.json":
-                existing.update(sha256=sha256(crate_bytes), size=len(crate_bytes))
+        self.write_recipe_member(recipe, source, "ro-crate-metadata.json", crate_bytes)
         recipe.pop("expectedPackage", None)
         recipe_path.write_text(json.dumps(recipe, indent=2) + "\n", encoding="utf-8")
         attempt, plan_sha, _, attempt_id = test_revision.RevisionTests()._attempt(
