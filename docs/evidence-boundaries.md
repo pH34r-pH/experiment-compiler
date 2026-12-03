@@ -247,22 +247,20 @@ evidence are unchanged.
 
 The public fixture [`tests/fixtures/campaign_accounting/source.json`](../tests/fixtures/campaign_accounting/source.json)
 and [`test_campaign_accounting_example.py`](../tests/test_campaign_accounting_example.py)
-show a source inventory with four issued attempts: a failed root, an included
-retry and a later excluded measurement of that same replicate, plus a separately
-interrupted replicate. The fixture maps the source's roles to the runner-created
-attempt IDs and retains that mapping and the source-inventory digest in its
-source-authored final decision, which retains the inventory itself. A reader can
-compare that inventory and mapping with the coverage record, then follow the
-exact embedded selected attempt to its retained observations. The census reports four issued attempts, two source-declared
-replicates and two retries; retries are not additional replicates.
+show how to account for four issued attempts across two replicates. In the
+first replicate the root attempt failed, its retry was included and a later
+retry produced a measurement that the source excluded. The second replicate
+was interrupted. Each retry counts as an attempt within its original replicate.
 
-The selected attempt reports successful execution, a failed primary endpoint,
-a passed secondary endpoint and the source's mixed interpretation. Package
-integrity, complete source-declared accounting, execution status and the
-scientific interpretation are separate. This is synthetic test data, not an
-actual study, an independently established complete inventory or a new
-scientific result. The Compiler verifies the declared bindings and accounting;
-the source owns the mapping, completeness and interpretation.
+The final decision retains the inventory, its digest and a mapping from source
+roles to attempt IDs. Compare those with the coverage record, then open the
+selected and excluded attempt packages to inspect their observations. The
+failed and interrupted dispositions come from the source declaration.
+
+The selected attempt completed successfully. Its primary endpoint failed and
+its secondary endpoint passed, which the synthetic source interpreted as a
+mixed result. The Compiler checks the package bindings and the declared
+accounting. The source owns completeness and scientific interpretation.
 
 Run the fixture offline from a checkout with the runner test prerequisites:
 
