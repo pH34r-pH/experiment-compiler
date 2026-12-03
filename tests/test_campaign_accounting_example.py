@@ -17,6 +17,38 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class CampaignAccountingExampleTests(unittest.TestCase):
+    def reconcile_source_inventory(self, source, coverage, attempt, selected_id, excluded_digest, directory):
+        # Fixture attempt IDs are created by the runner. The source's roles
+        # explicitly map to those identities before the census is frozen.
+        rows = coverage["campaign"]["inventory"]["issued"]
+        role_ids = {"failed-root": rows[0]["attemptId"], "excluded-measurement": rows[1]["attemptId"],
+                    "selected-measurement": selected_id, "interrupted-root": rows[3]["attemptId"]}
+        # The selected attempt is generated before the excluded retry. The
+        # source census is written only after both observations exist.
+        _, selected_receipt, _ = _read_parent_attempt(attempt.read_bytes(), selected_id)
+        excluded_id = role_ids["excluded-measurement"]
+        _, excluded_receipt, _ = _read_parent_attempt((directory / f"{excluded_digest}.zip").read_bytes(), excluded_id)
+        selected_start = datetime.fromisoformat(selected_receipt["startedAt"])
+        selected_end = datetime.fromisoformat(selected_receipt["endedAt"])
+        excluded_start = datetime.fromisoformat(excluded_receipt["startedAt"])
+        self.assertLessEqual(selected_end, excluded_start)
+        by_id = {row["attemptId"]: row for row in rows}
+        by_id[role_ids["failed-root"]]["issuedAt"] = (selected_start - timedelta(seconds=2)).isoformat()
+        by_id[selected_id].update(issuedAt=(selected_start - timedelta(seconds=1)).isoformat(), retryOf=role_ids["failed-root"])
+        by_id[excluded_id].update(issuedAt=selected_end.isoformat(), retryOf=selected_id)
+        by_id[role_ids["interrupted-root"]]["issuedAt"] = (selected_start - timedelta(seconds=1)).isoformat()
+        rows[:] = [by_id[role_ids[r["role"]]] for r in source["inventory"]]
+        coverage["campaign"]["inventorySha256"] = sha256(canonical(coverage["campaign"]["inventory"]))
+        inventory = {row["attemptId"]: row for row in rows}
+        outcomes = {row["attemptId"]: row for row in coverage["campaign"]["outcomes"]}
+        for record in source["inventory"]:
+            identifier = role_ids[record["role"]]
+            self.assertEqual(inventory[identifier]["replicateId"], record["replicate"])
+            self.assertEqual(inventory[identifier]["retryOf"],
+                             role_ids[record["retryOf"]] if record["retryOf"] else None)
+            self.assertEqual(outcomes[identifier]["status"], record["disposition"])
+        return role_ids
+
     def test_inventory_denominator_and_mixed_result_survive_readback(self):
         source = json.loads((ROOT / "tests/fixtures/campaign_accounting/source.json").read_text())
         payload = json.dumps(source["selectedResult"], sort_keys=True) + "\n"
@@ -25,37 +57,10 @@ class CampaignAccountingExampleTests(unittest.TestCase):
             helper = test_protocol_coverage.ProtocolCoverageTests()
             attempt, selected_id, coverage, excluded_digest = helper.campaign_fixture(
                 directory, result_content=payload,
-                obligation_ids=["efficacy", "secondary-outcome", "diagnostic", "control"],
-                obligation_roles=["primary", "secondary", "diagnostic", "control"])
-            # Fixture attempt IDs are created by the runner. The source's roles
-            # explicitly map to those identities before the census is frozen.
-            rows = coverage["campaign"]["inventory"]["issued"]
-            role_ids = {"failed-root": rows[0]["attemptId"], "excluded-measurement": rows[1]["attemptId"],
-                        "selected-measurement": selected_id, "interrupted-root": rows[3]["attemptId"]}
-            # The selected attempt is generated before the excluded retry. The
-            # source census is written only after both observations exist.
-            _, selected_receipt, _ = _read_parent_attempt(attempt.read_bytes(), selected_id)
-            excluded_id = role_ids["excluded-measurement"]
-            _, excluded_receipt, _ = _read_parent_attempt((directory / f"{excluded_digest}.zip").read_bytes(), excluded_id)
-            selected_start = datetime.fromisoformat(selected_receipt["startedAt"])
-            selected_end = datetime.fromisoformat(selected_receipt["endedAt"])
-            excluded_start = datetime.fromisoformat(excluded_receipt["startedAt"])
-            self.assertLessEqual(selected_end, excluded_start)
-            by_id = {row["attemptId"]: row for row in rows}
-            by_id[role_ids["failed-root"]]["issuedAt"] = (selected_start - timedelta(seconds=2)).isoformat()
-            by_id[selected_id].update(issuedAt=(selected_start - timedelta(seconds=1)).isoformat(), retryOf=role_ids["failed-root"])
-            by_id[excluded_id].update(issuedAt=selected_end.isoformat(), retryOf=selected_id)
-            by_id[role_ids["interrupted-root"]]["issuedAt"] = (selected_start - timedelta(seconds=1)).isoformat()
-            rows[:] = [by_id[role_ids[r["role"]]] for r in source["inventory"]]
-            coverage["campaign"]["inventorySha256"] = sha256(canonical(coverage["campaign"]["inventory"]))
-            inventory = {row["attemptId"]: row for row in rows}
-            outcomes = {row["attemptId"]: row for row in coverage["campaign"]["outcomes"]}
-            for record in source["inventory"]:
-                identifier = role_ids[record["role"]]
-                self.assertEqual(inventory[identifier]["replicateId"], record["replicate"])
-                self.assertEqual(inventory[identifier]["retryOf"],
-                                 role_ids[record["retryOf"]] if record["retryOf"] else None)
-                self.assertEqual(outcomes[identifier]["status"], record["disposition"])
+                obligation_ids=[("efficacy", "primary"), ("secondary-outcome", "secondary"),
+                                ("diagnostic", "diagnostic"), ("control", "control")])
+            role_ids = self.reconcile_source_inventory(
+                source, coverage, attempt, selected_id, excluded_digest, directory)
             for resolution, finding in zip(coverage["resolutions"][:4],
                                             ["primary failed", "secondary passed", "diagnostic recorded", "control recorded"]):
                 resolution["finding"] = "Synthetic source reports " + finding + "."

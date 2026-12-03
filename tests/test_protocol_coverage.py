@@ -69,9 +69,9 @@ class ProtocolCoverageTests(unittest.TestCase):
         )
         return attempt, attempt_id, coverage
 
-    def campaign_fixture(self, directory, *, result_content=None, obligation_ids=None, obligation_roles=None):
+    def campaign_fixture(self, directory, *, result_content=None, obligation_ids=None):
         attempt, attempt_id, coverage = self.fixture(directory, result_content=result_content,
-                                                      obligation_ids=obligation_ids, obligation_roles=obligation_roles)
+                                                      obligation_ids=obligation_ids)
         separate = directory / "excluded-attempt"
         separate.mkdir()
         excluded, plan_sha256, _, excluded_id = test_revision.RevisionTests()._attempt(
@@ -124,7 +124,12 @@ class ProtocolCoverageTests(unittest.TestCase):
         (source / member["source"]).write_bytes(content)
         member.update(sha256=sha256(content), size=len(content))
 
-    def fixture(self, directory, *, wrong_protocol=False, duplicate_obligation=False, result_content=None, obligation_ids=None, protocol_content=None, obligation_roles=None):
+    @staticmethod
+    def normalize_obligations(obligation_ids):
+        names = obligation_ids or [f"primary-{i}" for i in range(4)]
+        return [(item, "primary") if isinstance(item, str) else item for item in names]
+
+    def fixture(self, directory, *, wrong_protocol=False, duplicate_obligation=False, result_content=None, obligation_ids=None, protocol_content=None):
         source = directory / "fixture"
         shutil.copytree(ROOT / "examples/linear-regression-plan-v1", source)
         recipe_path = source / "experiment.json"
@@ -134,14 +139,12 @@ class ProtocolCoverageTests(unittest.TestCase):
         if protocol_content is not None:
             self.write_recipe_member(recipe, source, f"experiment/{protocol_name}", protocol_content.encode())
         protocol = protocol_path.read_bytes()
-        obligation_ids = obligation_ids or [f"primary-{i}" for i in range(4)]
-        obligation_roles = obligation_roles or ["primary"] * len(obligation_ids)
-        if len(obligation_roles) != len(obligation_ids):
-            raise ValueError("fixture obligation IDs and roles must align")
+        obligation_specs = self.normalize_obligations(obligation_ids)
+        obligation_ids = [identifier for identifier, _ in obligation_specs]
         obligations = {"schema": "compiled-experiment-obligations/v1",
                        "protocol": {"path": f"experiment/{protocol_name}", "sha256": sha256(protocol)},
                        "obligations": [{"id": identifier, "role": role, "applicability": "always"}
-                                       for identifier, role in zip(obligation_ids, obligation_roles)] +
+                                       for identifier, role in obligation_specs] +
                                       [{"id": "calibration", "role": "diagnostic", "applicability": "always"}]}
         if duplicate_obligation:
             obligations["obligations"].append(copy.deepcopy(obligations["obligations"][0]))
