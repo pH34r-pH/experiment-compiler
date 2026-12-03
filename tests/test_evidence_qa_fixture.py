@@ -49,8 +49,12 @@ class EvidenceQAFixtureTests(unittest.TestCase):
             for resolution, observation in zip(coverage["resolutions"], observations):
                 resolution["finding"] = (f"Synthetic query {observation['execution']}; "
                                          f"answer {observation['assessment']}.")
+            source_interpretation = ("Synthetic evaluator: not useful for this question set because one answer "
+                                     "is incorrect and one query failed; this is not a scientific or production judgment.")
+            self.assertNotIn(source_interpretation, payload)
+            self.assertNotIn(source_interpretation, (directory / "fixture/source/protocol.md").read_text())
             result, package, _ = helper.finalize(directory, attempt, attempt_id, coverage, "evidence-qa",
-                                                  decision_summary="Synthetic QA results include an incorrect answer and an execution error.")
+                                                  decision_summary=source_interpretation)
             package_bytes = package.read_bytes()
             self.assertEqual(verify_bytes(package_bytes)["scope"], "package-integrity-only")
             readout = inspect_coverage(package_bytes, expected_sha256=sha256(package_bytes))
@@ -59,6 +63,23 @@ class EvidenceQAFixtureTests(unittest.TestCase):
             self.assertFalse(readout["sourceReportedObservedAsPlanned"])
             self.assertEqual(readout["obligations"][-1]["id"], fixture["missingDiagnostic"])
             self.assertEqual(readout["obligations"][-1]["status"], "unreported")
+            with zipfile.ZipFile(package) as archive:
+                decision = archive.read("evidence/scientific-decision.md").decode()
+                self.assertIn(source_interpretation, decision)
+            # Explicitly accounting for the missing diagnostic does not make it
+            # observed or change the source's judgment of usefulness.
+            coverage["resolutions"].append({"id": fixture["missingDiagnostic"],
+                                            "status": "omitted", "reason": "Synthetic diagnostic not collected."})
+            accounted, accounted_package, _ = helper.finalize(
+                directory, attempt, attempt_id, coverage, "evidence-qa-accounted",
+                decision_summary=source_interpretation)
+            self.assertTrue(accounted["coverage"]["sourceAccountedFor"])
+            self.assertFalse(accounted["coverage"]["sourceReportedObservedAsPlanned"])
+            self.assertEqual(accounted["coverage"]["obligations"][-1]["status"], "omitted")
+            self.assertEqual(verify_bytes(accounted_package.read_bytes())["scope"], "package-integrity-only")
+            with zipfile.ZipFile(accounted_package) as archive:
+                self.assertIn(source_interpretation,
+                              archive.read("evidence/scientific-decision.md").decode())
             with zipfile.ZipFile(attempt) as archive:
                 output = next(name for name in archive.namelist() if name.endswith("/result.json"))
                 self.assertEqual(json.loads(archive.read(output)), json.loads(payload))

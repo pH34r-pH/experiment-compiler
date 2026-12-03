@@ -1,12 +1,49 @@
 {
   "schema": "synthetic-evidence-qa/v1",
   "scope": "Synthetic records and evaluator, not a scientific study or production ontology.",
-  "records": [["trial-a", "negative"], ["trial-b", "inconclusive"]],
+  "records": [
+    [
+      "trial-a",
+      "negative"
+    ],
+    [
+      "trial-b",
+      "inconclusive"
+    ]
+  ],
   "questions": [
-    {"id": "negative-result", "sql": "SELECT outcome FROM evidence WHERE id = 'trial-a'", "expected": [["negative"]], "disposition": "correct-negative"},
-    {"id": "empty-result", "sql": "SELECT outcome FROM evidence WHERE id = 'absent'", "expected": [], "disposition": "correct-empty"},
-    {"id": "query-error", "sql": "SELECT missing_column FROM evidence", "expected": null, "disposition": "execution-error"},
-    {"id": "incorrect-answer", "sql": "SELECT outcome FROM evidence WHERE id = 'trial-b'", "expected": [["positive"]], "disposition": "incorrect-answer"}
+    {
+      "id": "negative-result",
+      "sql": "SELECT outcome FROM evidence WHERE id = 'trial-a'",
+      "expected": [
+        [
+          "negative"
+        ]
+      ],
+      "disposition": "correct-negative"
+    },
+    {
+      "id": "empty-result",
+      "sql": "SELECT outcome FROM evidence WHERE id = 'absent'",
+      "expected": [],
+      "disposition": "correct-empty"
+    },
+    {
+      "id": "query-error",
+      "sql": "SELECT missing_column FROM evidence",
+      "expected": null,
+      "disposition": "execution-error"
+    },
+    {
+      "id": "incorrect-answer",
+      "sql": "SELECT outcome FROM evidence WHERE id = 'trial-b'",
+      "expected": [
+        [
+          "positive"
+        ]
+      ],
+      "disposition": "incorrect-answer"
+    }
   ],
   "missingDiagnostic": "calibration"
 }
