@@ -117,17 +117,25 @@ class ProtocolCoverageTests(unittest.TestCase):
         )
         return attempt, attempt_id, coverage, excluded_sha256
 
-    def fixture(self, directory, *, wrong_protocol=False, duplicate_obligation=False):
+    def fixture(self, directory, *, wrong_protocol=False, duplicate_obligation=False, result_content=None, obligation_ids=None, protocol_content=None):
         source = directory / "fixture"
         shutil.copytree(ROOT / "examples/linear-regression-plan-v1", source)
         recipe_path = source / "experiment.json"
         recipe = json.loads(recipe_path.read_text(encoding="utf-8"))
         protocol_name = "README.md" if wrong_protocol else "protocol.md"
-        protocol = (source / "source" / protocol_name).read_bytes()
+        protocol_path = source / "source" / protocol_name
+        if protocol_content is not None:
+            protocol_path.write_text(protocol_content, encoding="utf-8")
+            for member in recipe["members"]:
+                if member["path"] == f"experiment/{protocol_name}":
+                    raw_protocol = protocol_path.read_bytes()
+                    member.update(sha256=sha256(raw_protocol), size=len(raw_protocol))
+        protocol = protocol_path.read_bytes()
+        obligation_ids = obligation_ids or [f"primary-{i}" for i in range(4)]
         obligations = {"schema": "compiled-experiment-obligations/v1",
                        "protocol": {"path": f"experiment/{protocol_name}", "sha256": sha256(protocol)},
-                       "obligations": [{"id": f"primary-{i}", "role": "primary", "applicability": "always"}
-                                       for i in range(4)] +
+                       "obligations": [{"id": identifier, "role": "primary", "applicability": "always"}
+                                       for identifier in obligation_ids] +
                                       [{"id": "calibration", "role": "diagnostic", "applicability": "always"}]}
         if duplicate_obligation:
             obligations["obligations"].append(copy.deepcopy(obligations["obligations"][0]))
@@ -149,27 +157,27 @@ class ProtocolCoverageTests(unittest.TestCase):
         recipe.pop("expectedPackage", None)
         recipe_path.write_text(json.dumps(recipe, indent=2) + "\n", encoding="utf-8")
         attempt, plan_sha, _, attempt_id = test_revision.RevisionTests()._attempt(
-            directory, recipe_path, '{"primary_results":["failed","failed","failed","failed"]}\n')
+            directory, recipe_path, result_content or '{"primary_results":["failed","failed","failed","failed"]}\n')
         _, receipt, _ = _read_parent_attempt(attempt.read_bytes(), attempt_id)
         result = next(out for out in receipt["outputs"] if out["@id"].endswith("/result.json"))
         coverage = {"schema": "compiled-experiment-coverage/v1", "planSha256": plan_sha,
                     "selectedAttemptId": attempt_id, "frozen": {"path": member["path"], "sha256": member["sha256"]},
-                    "resolutions": [{"id": f"primary-{i}", "status": "observed", "attemptId": attempt_id,
+                    "resolutions": [{"id": identifier, "status": "observed", "attemptId": attempt_id,
                                      "outputPath": result["@id"], "outputSha256": result["sha256"],
-                                     "finding": "source reports failure"} for i in range(4)]}
+                                     "finding": "source reports failure"} for identifier in obligation_ids]}
         return attempt, attempt_id, coverage
 
-    def finalize(self, directory, attempt, attempt_id, coverage, name):
+    def finalize(self, directory, attempt, attempt_id, coverage, name, *, decision_summary="Four source-reported failures."):
         decision = directory / "decision.md"
         review = directory / "review.md"
-        decision.write_text("Source decision: negative.\n", encoding="utf-8")
+        decision.write_text(f"Source decision: {decision_summary}\n", encoding="utf-8")
         review.write_text("Synthetic test review.\n", encoding="utf-8")
         coverage_path = directory / f"{name}.json"
         coverage_path.write_text(json.dumps(coverage) + "\n", encoding="utf-8")
         output = directory / f"{name}.zip"
         result = finalize_package(attempt, output, expected_sha256=sha256(attempt.read_bytes()),
             attempt_id=attempt_id, experiment_id=name, title="Synthetic coverage fixture",
-            decision_path=decision, decision_summary="Four source-reported failures.",
+            decision_path=decision, decision_summary=decision_summary,
             review_path=review, review_summary="Synthetic test only.", reviewer_name="Fixture",
             coverage_path=coverage_path)
         return result, output, coverage_path
