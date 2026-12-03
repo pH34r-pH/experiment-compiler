@@ -1,0 +1,38 @@
+{
+  "schema": "synthetic-source-campaign/v1",
+  "scope": "Synthetic fixture; no study was executed and no external inventory was observed.",
+  "inventory": [
+    {
+      "role": "failed-root",
+      "replicate": "replicate-a",
+      "retryOf": null,
+      "disposition": "failed"
+    },
+    {
+      "role": "selected-measurement",
+      "replicate": "replicate-a",
+      "retryOf": "failed-root",
+      "disposition": "included"
+    },
+    {
+      "role": "excluded-measurement",
+      "replicate": "replicate-a",
+      "retryOf": "selected-measurement",
+      "disposition": "measured-excluded"
+    },
+    {
+      "role": "interrupted-root",
+      "replicate": "replicate-b",
+      "retryOf": null,
+      "disposition": "interrupted"
+    }
+  ],
+  "selectedResult": {
+    "execution": "succeeded",
+    "primary": "failed",
+    "secondary": "passed",
+    "diagnostic": "recorded",
+    "control": "recorded",
+    "sourceConclusion": "mixed"
+  }
+}

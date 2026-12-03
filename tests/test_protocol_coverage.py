@@ -69,8 +69,9 @@ class ProtocolCoverageTests(unittest.TestCase):
         )
         return attempt, attempt_id, coverage
 
-    def campaign_fixture(self, directory):
-        attempt, attempt_id, coverage = self.fixture(directory)
+    def campaign_fixture(self, directory, *, result_content=None, obligation_ids=None, obligation_roles=None):
+        attempt, attempt_id, coverage = self.fixture(directory, result_content=result_content,
+                                                      obligation_ids=obligation_ids, obligation_roles=obligation_roles)
         separate = directory / "excluded-attempt"
         separate.mkdir()
         excluded, plan_sha256, _, excluded_id = test_revision.RevisionTests()._attempt(
@@ -123,7 +124,7 @@ class ProtocolCoverageTests(unittest.TestCase):
         (source / member["source"]).write_bytes(content)
         member.update(sha256=sha256(content), size=len(content))
 
-    def fixture(self, directory, *, wrong_protocol=False, duplicate_obligation=False, result_content=None, obligation_ids=None, protocol_content=None):
+    def fixture(self, directory, *, wrong_protocol=False, duplicate_obligation=False, result_content=None, obligation_ids=None, protocol_content=None, obligation_roles=None):
         source = directory / "fixture"
         shutil.copytree(ROOT / "examples/linear-regression-plan-v1", source)
         recipe_path = source / "experiment.json"
@@ -134,10 +135,13 @@ class ProtocolCoverageTests(unittest.TestCase):
             self.write_recipe_member(recipe, source, f"experiment/{protocol_name}", protocol_content.encode())
         protocol = protocol_path.read_bytes()
         obligation_ids = obligation_ids or [f"primary-{i}" for i in range(4)]
+        obligation_roles = obligation_roles or ["primary"] * len(obligation_ids)
+        if len(obligation_roles) != len(obligation_ids):
+            raise ValueError("fixture obligation IDs and roles must align")
         obligations = {"schema": "compiled-experiment-obligations/v1",
                        "protocol": {"path": f"experiment/{protocol_name}", "sha256": sha256(protocol)},
-                       "obligations": [{"id": identifier, "role": "primary", "applicability": "always"}
-                                       for identifier in obligation_ids] +
+                       "obligations": [{"id": identifier, "role": role, "applicability": "always"}
+                                       for identifier, role in zip(obligation_ids, obligation_roles)] +
                                       [{"id": "calibration", "role": "diagnostic", "applicability": "always"}]}
         if duplicate_obligation:
             obligations["obligations"].append(copy.deepcopy(obligations["obligations"][0]))
