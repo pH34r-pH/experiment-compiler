@@ -62,8 +62,9 @@ Verification against each reviewed recipe and exact ZIP digest reported
 `matchedExpectedPackage: true` (19 prepared members; 17 parent members).
 The prepared plan's manifest SHA-256 was
 `fea65a335a353a3dea5365944fc3d8c34024af8aa20b5b2e6d284f345ea65b3f`.
-These checks used Python 3.10.12 and zlib 1.2.11; they do not inspect or pull
-the declared OCI image. The `describe` projection reported the prepared plan
+A repeat on supported Python 3.11.15 with zlib 1.3.1 at `5bcc049` produced
+the same package hashes and successful verification for both plans. Both
+checks operated on package bytes without pulling the declared OCI image. The `describe` projection reported the prepared plan
 as Draft with zero execution attempts, no Process Run Crate, and unknown memory
 and wall duration. The parent is Published with zero lifecycle attempts; its
 historical status is not a new execution.
