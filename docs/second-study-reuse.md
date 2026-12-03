@@ -49,6 +49,48 @@ the image, invoke cwltool, create an attempt, or qualify a worker. The recipe pi
 the complete package, so changed bytes fail rather than silently becoming a new
 accepted fixture.
 
+## Offline verification on 2026-12-03
+
+At Compiler commit `058f8fa09e3e63ff09d470f4782f8f95830977f5`, the ordinary
+compile, verify and describe commands were run for both the prepared recipe and
+`examples/linear-regression-frozen-lifecycle-v1/experiment.json`. The prepared
+recipe SHA-256 was `cf8de0277d67a7cc4861795a818a4923632a7f59ae8723ec7978bc8234d7c1d8`;
+the parent recipe SHA-256 was `f1c367ad307b4ad7fdf5a5748a76d521397a2330445153abd81de4179873a2e6`.
+Compilation reproduced the pinned 24,327-byte prepared ZIP and 11,316-byte parent.
+Verification against each reviewed recipe and exact ZIP digest reported
+`integrity-verified`, `matchedReviewedRecipe: true` and
+`matchedExpectedPackage: true` (19 prepared members; 17 parent members).
+The prepared plan's manifest SHA-256 was
+`fea65a335a353a3dea5365944fc3d8c34024af8aa20b5b2e6d284f345ea65b3f`.
+These checks used Python 3.10.12 and zlib 1.2.11; they do not inspect or pull
+the declared OCI image. The `describe` projection reported the prepared plan
+as Draft with zero execution attempts, no Process Run Crate, and unknown memory
+and wall duration. The parent is Published with zero lifecycle attempts; its
+historical status is not a new execution.
+
+The existing [reuse and catalog regressions](../tests/test_compiler.py) verify
+exact parent bytes, unchanged scientific members, deterministic rebuilding and
+the prepared plan's digest and Draft/zero-attempt presentation. The existing
+[runner recovery and failure regressions](../tests/test_runner.py) cover typed
+no-start recovery, unknown launch intent, interruption during journal writes,
+timeout and refusal of a second writer. [Cancellation regressions](../tests/test_runner_cli.py)
+exercise real local signal forwarding; [campaign accounting](../tests/test_protocol_coverage.py)
+checks retry lineage without counting retries as independent replicates. These
+are offline fixtures, not evidence that the prepared workload ran or a real
+container was terminated.
+
+The retained selected-service Podman startup observation in [Fleet #678](https://github.com/pH34r-pH/long-haul-fleet/issues/678)
+reported Podman engine-info exit 125 before any child started; its persisted
+effective temporary directory differed from the current runtime default and
+an observed ancestor was non-writable. The report did not establish the exact
+failing component or intended owner. The same boundary still needs actual child
+CPU/RAM/OOM and scratch enforcement, credential/mount/metadata and host-expression
+isolation, cancellation and hard-loss cleanup, and concurrency evidence before
+the authorized pilot attempt. The later Fleet preview also lacked reviewed scheduled-task snapshot pins and
+retained unclassified tasks and runner-like containers; its shared-barrier and
+other ingress blockers remain. A blocked probe or preview is not a qualification
+receipt.
+
 ## Source-owned execution handoff
 
 The source owner can retain this ordinary recipe and its declared members through

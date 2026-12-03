@@ -777,6 +777,12 @@ class CompilerTests(unittest.TestCase):
                           "muon-unit-hypersphere-depth3-multiseed-v1-final-87409154"])
         self.assertIsNone(catalog["experiments"][1]["package"])
         self.assertEqual(catalog["experiments"][1]["lifecycle"]["creativeWorkStatus"], "Draft")
+        prepared = catalog["experiments"][2]
+        self.assertEqual(prepared["package"]["sha256"],
+                         "279caf239c6e27dcf78093c29c7dd54a5df9c1ff8c906f02c14a42f1b737dcec")
+        self.assertEqual(prepared["lifecycle"]["creativeWorkStatus"], "Draft")
+        self.assertEqual(prepared["lifecycle"]["attemptCount"], 0)
+        self.assertEqual(prepared["executionAttempts"], [])
         self.assertEqual(catalog["experiments"][3]["package"]["sha256"],
                          "251a43f8719a17bb0898a5e5e51f4d8c22f9280b29febadd72d98ffbba20e544")
         muon = catalog["experiments"][4]
