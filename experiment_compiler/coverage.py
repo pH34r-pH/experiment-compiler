@@ -271,43 +271,48 @@ def _coverage_parent(root, node, nodes):
 
 def inspect_coverage(package_bytes: bytes, *, expected_sha256: str) -> dict:
     """Read an exact final package; absent coverage is explicitly unassessed."""
+    verify_bytes(package_bytes, expected_sha256=expected_sha256)
+    with zipfile.ZipFile(io.BytesIO(package_bytes)) as archive:
+        return _inspect_verified_coverage(archive)
+
+
+def _inspect_verified_coverage(archive: zipfile.ZipFile) -> dict:
+    """Read coverage from an already verified package snapshot."""
     from .revision import _read_parent_attempt
 
-    verify_bytes(package_bytes, expected_sha256=expected_sha256)
     coverage_path = "evidence/protocol-coverage.json"
-    with zipfile.ZipFile(io.BytesIO(package_bytes)) as archive:
-        graph = _coverage_graph(archive, coverage_path)
-        if graph is None:
-            return {"status": "unassessed", "campaignAttemptInventory": "unassessed"}
-        crate, nodes = graph
-        node = nodes.get(coverage_path)
-        if not isinstance(node, dict) or node.get("@type") != "File":
-            raise PackageError("Coverage record lacks its described File entity")
-        root, _ = _root_and_protocol(crate)
-        parts = root.get("hasPart", [])
-        parts = [parts] if isinstance(parts, dict) else parts
-        if not isinstance(parts, list) or not any(isinstance(part, dict) and part.get("@id") == coverage_path
-                                                  for part in parts):
-            raise PackageError("Coverage record is not part of the final crate")
-        raw = _member(archive, coverage_path, node.get("sha256"), "Coverage record")
-        action_id = _coverage_action(node, nodes)
-        parent_path, parent_node = _coverage_parent(root, node, nodes)
-        parent_bytes = _member(archive, parent_path, parent_node.get("sha256"), "Parent attempt package")
-        verify_bytes(parent_bytes, expected_sha256=parent_node["sha256"])
-        attempt_id = action_id.removeprefix("#attempt-")
-        _, receipt, _ = _read_parent_attempt(parent_bytes, attempt_id)
+    graph = _coverage_graph(archive, coverage_path)
+    if graph is None:
+        return {"status": "unassessed", "campaignAttemptInventory": "unassessed"}
+    crate, nodes = graph
+    node = nodes.get(coverage_path)
+    if not isinstance(node, dict) or node.get("@type") != "File":
+        raise PackageError("Coverage record lacks its described File entity")
+    root, _ = _root_and_protocol(crate)
+    parts = root.get("hasPart", [])
+    parts = [parts] if isinstance(parts, dict) else parts
+    if not isinstance(parts, list) or not any(isinstance(part, dict) and part.get("@id") == coverage_path
+                                              for part in parts):
+        raise PackageError("Coverage record is not part of the final crate")
+    raw = _member(archive, coverage_path, node.get("sha256"), "Coverage record")
+    action_id = _coverage_action(node, nodes)
+    parent_path, parent_node = _coverage_parent(root, node, nodes)
+    parent_bytes = _member(archive, parent_path, parent_node.get("sha256"), "Parent attempt package")
+    verify_bytes(parent_bytes, expected_sha256=parent_node["sha256"])
+    attempt_id = action_id.removeprefix("#attempt-")
+    _, receipt, _ = _read_parent_attempt(parent_bytes, attempt_id)
 
-        def load_campaign_attempt(digest: str) -> bytes:
-            name = attempt_member(digest)
-            attempt_node = nodes.get(name)
-            if (
-                not isinstance(attempt_node, dict) or attempt_node.get("@type") != "File"
-                or attempt_node.get("sha256") != digest
-                or {"@id": name} not in parts
-            ):
-                raise PackageError("Campaign attempt lacks its exact File entity in the final crate")
-            return _member(archive, name, digest, "Campaign attempt package")
+    def load_campaign_attempt(digest: str) -> bytes:
+        name = attempt_member(digest)
+        attempt_node = nodes.get(name)
+        if (
+            not isinstance(attempt_node, dict) or attempt_node.get("@type") != "File"
+            or attempt_node.get("sha256") != digest
+            or {"@id": name} not in parts
+        ):
+            raise PackageError("Campaign attempt lacks its exact File entity in the final crate")
+        return _member(archive, name, digest, "Campaign attempt package")
 
-        return assess_coverage(
-            raw, parent_bytes, receipt, attempt_id, load_campaign_attempt=load_campaign_attempt,
-        )
+    return assess_coverage(
+        raw, parent_bytes, receipt, attempt_id, load_campaign_attempt=load_campaign_attempt,
+    )

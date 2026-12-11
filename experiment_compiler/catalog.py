@@ -8,43 +8,65 @@ from __future__ import annotations
 
 import re
 import tempfile
+import zipfile
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
 
 from .core import (
     PackageError,
     _as_refs,
-    _execution_action_nodes,
+    _source,
     _types,
     _validate_archival_release,
     _validate_related_articles,
+    _verified_build,
     bounded_read,
-    compile_package,
     json_value,
     load_recipe,
     validate_lifecycle_crate,
 )
+from .publication import publication_attempts
 
 _PROV = "https://www.w3.org/ns/prov#"
 
 
-def _member_source(recipe: dict, recipe_path: Path, package_path: str) -> Path:
-    match = next((item for item in recipe["members"] if item["path"] == package_path), None)
-    if match is None:
-        raise PackageError(f"compiled-experiment-v1 lacks required member: {package_path}")
-    return recipe_path.parent / match["source"]
+MemberReader = Callable[[str], bytes]
 
 
-def _json_member(recipe: dict, recipe_path: Path, package_path: str) -> Any:
-    value = json_value(bounded_read(_member_source(recipe, recipe_path, package_path)))
-    if not isinstance(value, (dict, list)):
-        raise PackageError(f"Expected JSON object/array: {package_path}")
+@contextmanager
+def _projection_reader(recipe: dict, root: Path) -> Iterator[MemberReader]:
+    """Keep a pinned projection on the same bytes that passed verification."""
+    sources = {item["path"]: item["source"] for item in recipe["members"]}
+
+    def source_name(name: str) -> str:
+        if name not in sources:
+            raise PackageError(f"{recipe['profile']} lacks required member: {name}")
+        return sources[name]
+
+    if recipe.get("expectedPackage") is None:
+        # Only a prospective lifecycle description may omit the full closure.
+        yield lambda name: bounded_read(_source(root, source_name(name)))
+        return
+    with tempfile.TemporaryDirectory(prefix="compiled-experiment-catalog-") as temporary:
+        with _verified_build(recipe, root, Path(temporary)) as (package, _), zipfile.ZipFile(package) as archive:
+            def read(name: str) -> bytes:
+                source_name(name)
+                return archive.read(name)
+
+            yield read
+
+
+def _json_member(read: MemberReader, package_path: str) -> dict:
+    value = json_value(read(package_path))
+    if not isinstance(value, dict):
+        raise PackageError(f"Expected JSON object: {package_path}")
     return value
 
 
-def _text_member(recipe: dict, recipe_path: Path, package_path: str) -> str:
+def _text_member(read: MemberReader, package_path: str) -> str:
     try:
-        return bounded_read(_member_source(recipe, recipe_path, package_path)).decode("utf-8")
+        return read(package_path).decode("utf-8")
     except UnicodeError as exc:
         raise PackageError(f"Expected UTF-8 text: {package_path}") from exc
 
@@ -69,23 +91,31 @@ def _attach_optional_publication_metadata(descriptor: dict, recipe: dict) -> Non
 
 
 def describe_recipe(recipe_path: Path) -> dict:
-    """Project a reviewed compiled-experiment-v1 recipe into display metadata."""
+    """Project a verified package, or an explicitly unpinned lifecycle preview."""
     recipe = load_recipe(recipe_path)
-    if recipe["profile"] == "compiled-experiment-lifecycle-v1":
-        return _describe_lifecycle_recipe(recipe, recipe_path)
-    if recipe["profile"] != "compiled-experiment-v1":
-        raise PackageError("describe requires a Compiled Experiment profile")
     expected = recipe.get("expectedPackage")
-    if expected is None or "sha256" not in expected:
-        raise PackageError("Publishable compiled-experiment-v1 recipe must pin expectedPackage (the complete ZIP: sha256 and size)")
+    if recipe["profile"] == "compiled-experiment-v1":
+        if expected is None or "sha256" not in expected:
+            raise PackageError("Publishable compiled-experiment-v1 recipe must pin expectedPackage (the complete ZIP: sha256 and size)")
+        project = _describe_legacy_recipe
+    elif recipe["profile"] == "compiled-experiment-lifecycle-v1":
+        if expected is not None and "sha256" not in expected:
+            raise PackageError("Catalog projection needs the complete expectedPackage pin (sha256 and size), not only manifestSha256")
+        project = _describe_lifecycle_recipe
+    else:
+        raise PackageError("describe requires a Compiled Experiment profile")
+    with _projection_reader(recipe, recipe_path.parent.resolve()) as read:
+        return project(recipe, read)
 
-    readme = _text_member(recipe, recipe_path, "experiment/README.md")
-    protocol = _text_member(recipe, recipe_path, "experiment/protocol.md")
-    environment = _json_member(recipe, recipe_path, "experiment/environment.json")
-    acceptance = _json_member(recipe, recipe_path, "experiment/acceptance.json")
-    result = _json_member(recipe, recipe_path, "evidence/expected-result.json")
-    resources = _json_member(recipe, recipe_path, "evidence/resource-requirements.json")
-    closure = _json_member(recipe, recipe_path, "dependency-closure.json")
+
+def _describe_legacy_recipe(recipe: dict, read: MemberReader) -> dict:
+    readme = _text_member(read, "experiment/README.md")
+    protocol = _text_member(read, "experiment/protocol.md")
+    environment = _json_member(read, "experiment/environment.json")
+    acceptance = _json_member(read, "experiment/acceptance.json")
+    result = _json_member(read, "evidence/expected-result.json")
+    resources = _json_member(read, "evidence/resource-requirements.json")
+    closure = _json_member(read, "dependency-closure.json")
 
     entrypoint = next(
         (
@@ -115,54 +145,29 @@ def describe_recipe(recipe_path: Path) -> dict:
         },
         "source": recipe["manifest"]["source"],
         "standards": recipe["manifest"]["standards"],
-        "package": expected,
+        "package": recipe["expectedPackage"],
         "backlinks": recipe.get("relatedArticles", []),
     }
     _attach_optional_publication_metadata(descriptor, recipe)
     return descriptor
 
 
-def _describe_lifecycle_recipe(recipe: dict, recipe_path: Path) -> dict:
+def _describe_lifecycle_recipe(recipe: dict, read: MemberReader) -> dict:
     """Project lifecycle from the source-owned RO-Crate graph, without inference."""
-    expected = recipe.get("expectedPackage")
-    if expected is not None and "sha256" not in expected:
-        raise PackageError("Catalog projection needs the complete expectedPackage pin (sha256 and size), not only manifestSha256")
-    if expected is not None:
-        # Verify every source member and the deterministic package identity before
-        # projecting metadata. This prevents a changed .source file from silently
-        # changing catalog output while the pinned ZIP remains unchanged.
-        with tempfile.TemporaryDirectory(prefix="compiled-experiment-catalog-") as temporary:
-            compile_package(recipe_path, Path(temporary) / "verified.zip")
-    metadata = _json_member(recipe, recipe_path, "ro-crate-metadata.json")
+    metadata = _json_member(read, "ro-crate-metadata.json")
     lifecycle = validate_lifecycle_crate(metadata)
     graph = metadata["@graph"]
     root = next(node for node in graph if isinstance(node, dict) and node.get("@id") == "./")
     main_id = root["mainEntity"]["@id"]
-    protocol = _text_member(recipe, recipe_path, main_id)
-    readme = _text_member(recipe, recipe_path, "experiment/README.md")
+    protocol = _text_member(read, main_id)
+    readme = _text_member(read, "experiment/README.md")
     closure = None
     if any(item["path"] == "dependency-closure.json" for item in recipe["members"]):
-        closure = _json_member(recipe, recipe_path, "dependency-closure.json")
+        closure = _json_member(read, "dependency-closure.json")
     entities = {node["@id"]: node for node in graph if isinstance(node, dict) and isinstance(node.get("@id"), str)}
     # Keep execution status separate from source-owned scientific interpretation.
     # A result reference must identify retained bytes, not an unavailable URL.
-    members = {item["path"] for item in recipe["members"]}
-    attempts = []
-    for action in _execution_action_nodes(graph):
-        raw_results = action.get("result", [])
-        results = raw_results if isinstance(raw_results, list) else [raw_results]
-        identifiers = []
-        for result in results:
-            identifier = result.get("@id") if isinstance(result, dict) else None
-            entity = entities.get(identifier) if isinstance(identifier, str) else None
-            if (identifier not in members or entity is None or
-                    "File" not in _types(entity.get("@type"))):
-                raise PackageError("Catalog execution result must resolve to a packaged File")
-            if identifier in identifiers:
-                raise PackageError("Catalog execution result references must be unique")
-            identifiers.append(identifier)
-        attempts.append({"id": action["@id"], "actionStatus": action["actionStatus"],
-                         "result": identifiers})
+    attempts = publication_attempts(graph, {item["path"] for item in recipe["members"]})
     interpretations = []
     for node in graph:
         if (not isinstance(node, dict) or "File" not in _types(node.get("@type")) or

@@ -19,6 +19,7 @@ from .core import (
 )
 from .finalization import finalize_package
 from .coverage import inspect_coverage
+from .lineage import inspect_lineage
 from .revision import revise_package
 
 
@@ -116,6 +117,11 @@ def _build_parser() -> argparse.ArgumentParser:
     coverage.add_argument("package", type=Path)
     coverage.add_argument("--expected-sha256", required=True, help="exact final-package digest")
 
+    lineage = commands.add_parser("inspect-lineage", help="follow retained package relationships offline")
+    lineage.add_argument("package", type=Path)
+    lineage.add_argument("--expected-sha256", required=True, help="exact package digest")
+    lineage.add_argument("--recipe", type=Path, help="reviewed recipe with a complete ZIP pin")
+
     _add_project_actions_command(commands)
 
     for command in (build, check):
@@ -184,6 +190,10 @@ def _inspect_coverage(args: argparse.Namespace) -> dict:
     return inspect_coverage(bounded_read(args.package), expected_sha256=args.expected_sha256)
 
 
+def _inspect_lineage(args: argparse.Namespace) -> dict:
+    return inspect_lineage(args.package, expected_sha256=args.expected_sha256, recipe_path=args.recipe)
+
+
 def _verify(args: argparse.Namespace) -> dict:
     if args.receipt and args.receipt.resolve() == args.package.resolve():
         raise PackageError("Receipt must not replace package")
@@ -246,6 +256,7 @@ _COMMANDS = {
     "revise": _revise,
     "finalize": _finalize,
     "inspect-coverage": _inspect_coverage,
+    "inspect-lineage": _inspect_lineage,
     "verify": _verify,
     "verify-trajectory": _verify_trajectory,
     "verify-corpus": _verify_corpus,
