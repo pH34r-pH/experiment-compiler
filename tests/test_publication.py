@@ -67,6 +67,23 @@ class PublicationTests(unittest.TestCase):
                 with patch.object(catalog, "_verified_build", after_verification):
                     self.assertEqual(catalog.describe_recipe(path), before)
 
+    def test_verified_legacy_results_preserve_source_authored_arrays(self):
+        example, name = PINNED[0]
+        path, recipe = self.copy(example)
+        member, item = self.member(path, recipe, name)
+        result = [{"run": 1, "outcome": "negative"}, {"run": 2, "outcome": "inconclusive"}]
+        raw = canonical(result)
+        member.write_bytes(raw)
+        for other in recipe["members"]:
+            if other["source"] == item["source"]:
+                other.update(sha256=sha256(raw), size=len(raw))
+        recipe.pop("expectedPackage")
+        path.write_bytes(canonical(recipe))
+        built = compile_package(path, self.root / "legacy.zip")
+        recipe["expectedPackage"] = {"sha256": built["packageSha256"], "size": built["packageSizeBytes"]}
+        path.write_bytes(canonical(recipe))
+        self.assertEqual(catalog.describe_recipe(path)["result"], result)
+
     def test_unpinned_plan_needs_only_display_sources_and_never_reports_a_zip(self):
         path, recipe = self.copy()
         unused = next(item for item in recipe["members"] if item["path"] not in {

@@ -57,8 +57,15 @@ def _projection_reader(recipe: dict, root: Path) -> Iterator[MemberReader]:
             yield read
 
 
-def _json_member(read: MemberReader, package_path: str) -> dict:
+def _json_member(read: MemberReader, package_path: str) -> dict | list:
     value = json_value(read(package_path))
+    if not isinstance(value, (dict, list)):
+        raise PackageError(f"Expected JSON object/array: {package_path}")
+    return value
+
+
+def _object_member(read: MemberReader, package_path: str) -> dict:
+    value = _json_member(read, package_path)
     if not isinstance(value, dict):
         raise PackageError(f"Expected JSON object: {package_path}")
     return value
@@ -115,7 +122,7 @@ def _describe_legacy_recipe(recipe: dict, read: MemberReader) -> dict:
     acceptance = _json_member(read, "experiment/acceptance.json")
     result = _json_member(read, "evidence/expected-result.json")
     resources = _json_member(read, "evidence/resource-requirements.json")
-    closure = _json_member(read, "dependency-closure.json")
+    closure = _object_member(read, "dependency-closure.json")
 
     entrypoint = next(
         (
@@ -154,7 +161,7 @@ def _describe_legacy_recipe(recipe: dict, read: MemberReader) -> dict:
 
 def _describe_lifecycle_recipe(recipe: dict, read: MemberReader) -> dict:
     """Project lifecycle from the source-owned RO-Crate graph, without inference."""
-    metadata = _json_member(read, "ro-crate-metadata.json")
+    metadata = _object_member(read, "ro-crate-metadata.json")
     lifecycle = validate_lifecycle_crate(metadata)
     graph = metadata["@graph"]
     root = next(node for node in graph if isinstance(node, dict) and node.get("@id") == "./")
@@ -163,7 +170,7 @@ def _describe_lifecycle_recipe(recipe: dict, read: MemberReader) -> dict:
     readme = _text_member(read, "experiment/README.md")
     closure = None
     if any(item["path"] == "dependency-closure.json" for item in recipe["members"]):
-        closure = _json_member(read, "dependency-closure.json")
+        closure = _object_member(read, "dependency-closure.json")
     entities = {node["@id"]: node for node in graph if isinstance(node, dict) and isinstance(node.get("@id"), str)}
     # Keep execution status separate from source-owned scientific interpretation.
     # A result reference must identify retained bytes, not an unavailable URL.
