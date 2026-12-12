@@ -158,9 +158,8 @@ def _lifecycle_role(archive: zipfile.ZipFile, report: dict) -> str:
     return "plan" if not report["lifecycle"]["attemptCount"] else "execution"
 
 
-def _revision_claim(nodes: dict, path: str, digest: str, size: int, protocol: str,
-                    component: str, prior_digest: str, prior_size: int) -> None:
-    """Check the same immediate edge on the plan and every later graph."""
+def _revision_parent(nodes: dict, path: str, digest: str, size: int, protocol: str) -> None:
+    """Check the graph's revision edge and digest-addressed parent File."""
     root = nodes["./"]
     if (_reference(root, REVISION) != path or _reference(root, "mainEntity") != protocol
             or sum(ref.get("@id") == path for ref in _as_refs(root.get("hasPart"))) != 1):
@@ -169,6 +168,11 @@ def _revision_claim(nodes: dict, path: str, digest: str, size: int, protocol: st
     if ("File" not in _types(parent.get("@type")) or parent.get("sha256") != digest
             or str(parent.get("contentSize")) != str(size)):
         raise PackageError("Revision annotation differs from its retained parent")
+
+
+def _revision_component(nodes: dict, path: str, protocol: str, component: str,
+                        prior_digest: str, prior_size: int) -> None:
+    """Bind the revised File to the previous runner or protocol in that parent."""
     urn = f"urn:sha256:{prior_digest}"
     previous = nodes.get(urn, {})
     revised = nodes.get(component, {})
@@ -180,6 +184,32 @@ def _revision_claim(nodes: dict, path: str, digest: str, size: int, protocol: st
     if (component == protocol and _reference(revised, DERIVED) != path
             or component != protocol and REVISION in nodes[protocol]):
         raise PackageError("Protocol revision conflicts with the declared parent")
+
+
+def _prior_component(archive: zipfile.ZipFile, root: dict, protocol: str,
+                     parent: zipfile.ZipFile, prior: dict, kind: str) -> tuple[str, bytes]:
+    """Resolve the revised component and original bytes from one same-study predecessor."""
+    if _lifecycle_role(parent, prior) != kind:
+        raise PackageError("Declared revision parent role differs from retained package")
+    graph = _object(parent, CRATE)["@graph"]
+    before = {node["@id"]: node for node in graph}
+    previous = before["./"]
+    study = _study(parent, previous)
+    if not previous.get("identifier") or previous["identifier"] != root.get("identifier"):
+        raise PackageError("Revision parent identifies a different study")
+    actions = publication_attempts(graph, set(parent.namelist()))
+    old_protocol = _reference(previous, "mainEntity")
+    if kind == "attempt":
+        # Check the receipt and embedded plan once, without following older revisions.
+        _ancestry(parent, before, study, {**prior, "role": "attempt"})
+        return protocol, parent.read(old_protocol)
+
+    # The retained plan-to-plan revision changes the runner only.
+    if (actions or prior["lifecycle"]["processRunCrate"]
+            or archive.read(protocol) != parent.read(old_protocol)
+            or RUNNER not in archive.NameToInfo or "File" not in _types(before.get(RUNNER, {}).get("@type"))):
+        raise PackageError("Expected a prior plan with the same protocol and a retained runner")
+    return RUNNER, parent.read(RUNNER)
 
 
 def _revision(archive: zipfile.ZipFile, nodes: dict, inherited: tuple[dict, ...] | None = ()) -> dict:
@@ -205,33 +235,11 @@ def _revision(archive: zipfile.ZipFile, nodes: dict, inherited: tuple[dict, ...]
     if protocol not in archive.NameToInfo:
         raise PackageError("Revised protocol is missing")
     with zipfile.ZipFile(io.BytesIO(data)) as parent:
-        if _lifecycle_role(parent, prior) != kind:
-            raise PackageError("Declared revision parent role differs from retained package")
-        graph = _object(parent, CRATE)["@graph"]
-        before = {node["@id"]: node for node in graph}
-        previous = before["./"]
-        study = _study(parent, previous)
-        if not previous.get("identifier") or previous["identifier"] != root.get("identifier"):
-            raise PackageError("Revision parent identifies a different study")
-        actions = publication_attempts(graph, set(parent.namelist()))
-        old_protocol = _reference(previous, "mainEntity")
-        if kind == "attempt":
-            # Check the runner receipt and its embedded plan once. The query
-            # never recursively follows revisions inside that prior attempt.
-            _ancestry(parent, before, study, {**prior, "role": "attempt"})
-            component = protocol
-            original = parent.read(old_protocol)
-        else:
-            # The retained plan-to-plan revision changes the runner only.
-            if (actions or prior["lifecycle"]["processRunCrate"]
-                    or archive.read(protocol) != parent.read(old_protocol)
-                    or RUNNER not in archive.NameToInfo or "File" not in _types(before.get(RUNNER, {}).get("@type"))):
-                raise PackageError("Expected a prior plan with the same protocol and a retained runner")
-            component = RUNNER
-            original = parent.read(RUNNER)
+        component, original = _prior_component(archive, root, protocol, parent, prior, kind)
     prior_digest = sha256(original)
     for level in graphs:
-        _revision_claim(level, path, digest, len(data), protocol, component, prior_digest, len(original))
+        _revision_parent(level, path, digest, len(data), protocol)
+        _revision_component(level, path, protocol, component, prior_digest, len(original))
     return {"status": "superseded", "reference": path, "packageSha256": digest}
 
 
