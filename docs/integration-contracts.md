@@ -46,7 +46,7 @@ you require.** A successful query can report a conflict.
 | `recipe`, `study` | A complete matching recipe supplies a separate ID and recipe digest. The graph and closure identify the study and its particular source closure. The recipe ID lives outside the ZIP and needs independent review. |
 | `localPublication` | The lifecycle graph resolves its promised local files and retained execution results against inventory. This does not certify conformance to all external standards. |
 | `attempt`, `plan` | A finalization's decision and review identify the same action and digest-addressed parent. The query verifies inherited data, receipt, outputs and embedded plan. A direct attempt can expose its own plan. The Muon example selects `87409154e60d`. |
-| `revision` | A verified retained parent named by `wasRevisionOf` is superseded within this revision relationship. No global ordering or approval is inferred. |
+| `revision` | Only a verified immediate parent in the same study is superseded. An absent relationship is missing. An unresolved or inconsistent declaration is conflicting. |
 | `coverage` | Source-authored obligations, omitted results, campaign outcomes and amendments retain their existing meaning. A partial census has a null denominator. Absent coverage is unassessed. |
 | `replay`, `release`, `scientificAcceptance` | Independent evidence and owner decisions remain outside this check. |
 
@@ -55,6 +55,14 @@ and `outside-this-check`. A consumer must reject conflicting ancestry and
 missing required evidence. Nested parent and coverage readers retain bytes
 in memory. Use this inspection on reviewed local packages in an appropriately
 bounded process. The archive read policy on `verify` is a separate operation.
+
+Revision inspection checks the digest-addressed parent File, its role and
+the prior component against the retained ZIP. Compiler-generated revisions
+identify the previous attempt's main protocol. The retained Podman plan
+identifies the previous runner declaration and retains the protocol bytes.
+The selected plan, attempt and finalization must agree on the relationship.
+A closure ID can change while the study identifier stays fixed. This check
+does not establish the ordering or approval of a wider revision history.
 
 ## Qualification still required
 

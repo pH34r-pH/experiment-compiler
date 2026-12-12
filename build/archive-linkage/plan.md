@@ -20,7 +20,12 @@ RO-Crate file references to inventory without modifying integrity checks.
 For AL-FR-004 and AL-FR-005, `lineage.py` consumes a pinned local package
 and optional reviewed recipe. It checks retained parent and plan bytes,
 the selected runner receipt and source-authored coverage through existing
-verification, revision and coverage code. No database, network service,
+verification, revision and coverage code. Revision inspection joins the
+digest-addressed File to a verified same-study package, checks the prior
+protocol for attempt revisions or the original runner and unchanged protocol
+for the retained plan revision, and compares the inherited evidence on each
+selected graph. The check covers the immediate revision parent. It does not
+recursively traverse an unbounded history. No database, network service,
 runner or mutable pointer participates.
 
 ## Public interface

@@ -20,6 +20,10 @@ CLOSURE = "dependency-closure.json"
 DECISION = "evidence/scientific-decision.md"
 REVIEW = "evidence/publication-review.md"
 PARENT = re.compile(r"evidence/finalization/([0-9a-f]{64})/parent-attempt-package\.zip")
+REVISION_PARENT = re.compile(r"evidence/revisions/([0-9a-f]{64})/parent-(plan|attempt)-package\.zip")
+REVISION = PROV + "wasRevisionOf"
+DERIVED = PROV + "wasDerivedFrom"
+RUNNER = "experiment/runner.json"
 LIFECYCLE = "compiled-experiment-lifecycle-v1"
 
 
@@ -69,7 +73,8 @@ def _nested_identity(data: bytes, expected: str, source: dict) -> dict:
     return {key: report[key] for key in ("packageSha256", "packageSizeBytes", "manifestSha256")}
 
 
-def _check_attempt(data: bytes, attempt_id: str, study: dict, source: dict, outer: zipfile.ZipFile) -> tuple[dict, dict]:
+def _check_attempt(data: bytes, attempt_id: str, study: dict, source: dict,
+                   outer: zipfile.ZipFile) -> tuple[dict, dict, tuple[dict, dict]]:
     crate, receipt, raw = _read_parent_attempt(data, attempt_id)
     nodes = {node["@id"]: node for node in crate["@graph"]}
     selected = "#attempt-" + attempt_id
@@ -85,8 +90,8 @@ def _check_attempt(data: bytes, attempt_id: str, study: dict, source: dict, oute
         plan = _nested_identity(plan_data, receipt["planPackageSha256"], source)
         with zipfile.ZipFile(io.BytesIO(plan_data)) as embedded:
             graph = _object(embedded, CRATE)["@graph"]
-            root = next(node for node in graph if node["@id"] == "./")
-            if _study(embedded, root) != study or publication_attempts(graph, set(embedded.namelist())):
+            plan_nodes = {node["@id"]: node for node in graph}
+            if _study(embedded, plan_nodes["./"]) != study or publication_attempts(graph, set(embedded.namelist())):
                 raise PackageError("Embedded plan is executed or identifies a different study")
             _retained(attempt, embedded)
     outputs = [{"path": row["@id"], "sha256": row["sha256"], "size": row["contentSize"]}
@@ -95,7 +100,7 @@ def _check_attempt(data: bytes, attempt_id: str, study: dict, source: dict, oute
         raise PackageError("Selected attempt lists duplicate outputs")
     return ({"status": "verified", "id": attempt_id, "receiptSha256": sha256(raw),
              "executionStatus": receipt["status"], "outputs": outputs},
-            {"status": "verified", **plan})
+            {"status": "verified", **plan}, (nodes, plan_nodes))
 
 
 def _finalization(nodes: dict, archive: zipfile.ZipFile) -> tuple[str, str, bytes]:
@@ -121,7 +126,8 @@ def _finalization(nodes: dict, archive: zipfile.ZipFile) -> tuple[str, str, byte
     return path, action.removeprefix("#attempt-"), data
 
 
-def _ancestry(archive: zipfile.ZipFile, nodes: dict, study: dict, report: dict) -> tuple[dict, dict]:
+def _ancestry(archive: zipfile.ZipFile, nodes: dict, study: dict,
+              report: dict) -> tuple[dict, dict, tuple[dict, dict]]:
     if report["role"] == "finalization":
         path, attempt_id, data = _finalization(nodes, archive)
         identity = _nested_identity(data, nodes[path]["sha256"], report["source"])
@@ -139,25 +145,94 @@ def _ancestry(archive: zipfile.ZipFile, nodes: dict, study: dict, report: dict) 
             raise PackageError("Attempt package is closed")
         stream.seek(0)
         data = stream.read()
-    attempt, plan = _check_attempt(data, attempt_id, study, report["source"], archive)
-    return {**attempt, **identity}, plan
+    attempt, plan, graphs = _check_attempt(data, attempt_id, study, report["source"], archive)
+    return {**attempt, **identity}, plan, graphs
 
 
-def _revision(archive: zipfile.ZipFile, nodes: dict) -> dict:
-    key = PROV + "wasRevisionOf"
-    if key not in nodes["./"]:
-        return {"status": "missing"}
-    path = _reference(nodes["./"], key)
-    if path not in archive.NameToInfo:
-        return {"status": "missing", "reference": path}
-    data = archive.read(path)
-    node = nodes.get(path, {})
-    if node.get("sha256") != sha256(data) or str(node.get("contentSize")) != str(len(data)):
+def _lifecycle_role(archive: zipfile.ZipFile, report: dict) -> str:
+    names = archive.namelist()
+    if DECISION in names or REVIEW in names or any(PARENT.fullmatch(name) for name in names):
+        return "finalization"
+    if any(name.endswith("/runner-receipt.json") for name in names):
+        return "attempt"
+    return "plan" if not report["lifecycle"]["attemptCount"] else "execution"
+
+
+def _revision_claim(nodes: dict, path: str, digest: str, size: int, protocol: str,
+                    component: str, prior_digest: str, prior_size: int) -> None:
+    """Check the same immediate edge on the plan and every later graph."""
+    root = nodes["./"]
+    if (_reference(root, REVISION) != path or _reference(root, "mainEntity") != protocol
+            or sum(ref.get("@id") == path for ref in _as_refs(root.get("hasPart"))) != 1):
+        raise PackageError("Revision must inherit the same parent File and main protocol")
+    parent = nodes.get(path, {})
+    if ("File" not in _types(parent.get("@type")) or parent.get("sha256") != digest
+            or str(parent.get("contentSize")) != str(size)):
         raise PackageError("Revision annotation differs from its retained parent")
-    prior = verify_bytes(data, expected_sha256=node["sha256"])
+    urn = f"urn:sha256:{prior_digest}"
+    previous = nodes.get(urn, {})
+    revised = nodes.get(component, {})
+    if ("File" not in _types(revised.get("@type")) or _reference(revised, REVISION) != urn
+            or "CreativeWork" not in _types(previous.get("@type"))
+            or previous.get("sha256") != prior_digest or str(previous.get("contentSize")) != str(prior_size)
+            or _reference(previous, DERIVED) != path):
+        raise PackageError("Revision does not identify the retained prior component")
+    if (component == protocol and _reference(revised, DERIVED) != path
+            or component != protocol and REVISION in nodes[protocol]):
+        raise PackageError("Protocol revision conflicts with the declared parent")
+
+
+def _revision(archive: zipfile.ZipFile, nodes: dict, inherited: tuple[dict, ...] | None = ()) -> dict:
+    graphs = (nodes, *(inherited or ()))
+    if not any(REVISION in graph["./"] for graph in graphs):
+        if any(REVISION in graph.get(component, {}) for graph in graphs
+               for component in (_reference(graph["./"], "mainEntity"), RUNNER)):
+            raise PackageError("Component revision lacks a declared parent package")
+        return {"status": "missing"}
+    if inherited is None:
+        raise PackageError("Cannot establish revision inheritance without the selected ancestry")
+    root = nodes["./"]
+    path = _reference(root, REVISION)
+    match = REVISION_PARENT.fullmatch(path)
+    if not match or path not in archive.NameToInfo:
+        raise PackageError("Declared revision parent must resolve to a digest-addressed local package")
+    digest, kind = match.groups()
+    data = archive.read(path)
+    prior = verify_bytes(data, expected_sha256=digest)
     if prior["profile"] != LIFECYCLE:
         raise PackageError("Revision parent is not a lifecycle package")
-    return {"status": "superseded", "reference": path, "packageSha256": prior["packageSha256"]}
+    protocol = _reference(root, "mainEntity")
+    if protocol not in archive.NameToInfo:
+        raise PackageError("Revised protocol is missing")
+    with zipfile.ZipFile(io.BytesIO(data)) as parent:
+        if _lifecycle_role(parent, prior) != kind:
+            raise PackageError("Declared revision parent role differs from retained package")
+        graph = _object(parent, CRATE)["@graph"]
+        before = {node["@id"]: node for node in graph}
+        previous = before["./"]
+        study = _study(parent, previous)
+        if not previous.get("identifier") or previous["identifier"] != root.get("identifier"):
+            raise PackageError("Revision parent identifies a different study")
+        actions = publication_attempts(graph, set(parent.namelist()))
+        old_protocol = _reference(previous, "mainEntity")
+        if kind == "attempt":
+            # Check the runner receipt and its embedded plan once. The query
+            # never recursively follows revisions inside that prior attempt.
+            _ancestry(parent, before, study, {**prior, "role": "attempt"})
+            component = protocol
+            original = parent.read(old_protocol)
+        else:
+            # The retained plan-to-plan revision changes the runner only.
+            if (actions or prior["lifecycle"]["processRunCrate"]
+                    or archive.read(protocol) != parent.read(old_protocol)
+                    or RUNNER not in archive.NameToInfo or "File" not in _types(before.get(RUNNER, {}).get("@type"))):
+                raise PackageError("Expected a prior plan with the same protocol and a retained runner")
+            component = RUNNER
+            original = parent.read(RUNNER)
+    prior_digest = sha256(original)
+    for level in graphs:
+        _revision_claim(level, path, digest, len(data), protocol, component, prior_digest, len(original))
+    return {"status": "superseded", "reference": path, "packageSha256": digest}
 
 
 def _coverage(archive: zipfile.ZipFile) -> dict:
@@ -191,23 +266,21 @@ def _relationships(archive: zipfile.ZipFile, report: dict) -> dict:
                 "attempt": outside, "plan": outside, "coverage": outside, "revision": outside}
     graph = _object(archive, CRATE)["@graph"]
     nodes = {node["@id"]: node for node in graph}
-    names = archive.namelist()
     study = _relationship(_study, archive, nodes["./"])
     result.update(study=study, localPublication=_relationship(_publication, archive, graph),
-                  revision=_relationship(_revision, archive, nodes), coverage=_relationship(_coverage, archive))
-    if DECISION in names or REVIEW in names or any(PARENT.fullmatch(name) for name in names):
-        report["role"] = "finalization"
-    elif any(name.endswith("/runner-receipt.json") for name in names):
-        report["role"] = "attempt"
-    else:
-        report["role"] = "plan" if not report["lifecycle"]["attemptCount"] else "execution"
-        return {**result, "attempt": {"status": "missing"}, "plan": {"status": "missing"}}
+                  coverage=_relationship(_coverage, archive))
+    report["role"] = _lifecycle_role(archive, report)
+    if report["role"] not in {"attempt", "finalization"}:
+        return {**result, "attempt": {"status": "missing"}, "plan": {"status": "missing"},
+                "revision": _relationship(_revision, archive, nodes)}
     try:
-        attempt, plan = _ancestry(archive, nodes, study, report)
+        attempt, plan, inherited = _ancestry(archive, nodes, study, report)
     except (PackageError, KeyError, TypeError, AttributeError) as exc:
         attempt = {"status": "conflicting", "reason": str(exc)}
         plan = {"status": "missing"}
-    return {**result, "attempt": attempt, "plan": plan}
+        inherited = None
+    return {**result, "attempt": attempt, "plan": plan,
+            "revision": _relationship(_revision, archive, nodes, inherited)}
 
 
 def inspect_lineage(package: Path, *, expected_sha256: str, recipe_path: Path | None = None) -> dict:

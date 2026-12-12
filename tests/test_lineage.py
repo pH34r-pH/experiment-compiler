@@ -11,10 +11,13 @@ import zipfile
 from pathlib import Path
 
 import test_protocol_coverage
+import test_revision
 from experiment_compiler.core import (
     PackageError, canonical, compile_package, json_value, load_recipe, sha256, sha256_file,
 )
+from experiment_compiler.finalization import finalize_package
 from experiment_compiler.lineage import inspect_lineage
+from experiment_compiler.revision import PROV, revise_package
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
@@ -23,6 +26,9 @@ FINAL = EXAMPLES / (STUDY + "-final-87409154")
 DIGEST = "28d2d6c6dba2ff2370b9536c4428f40dd23de4ea42a26c98f3e8225b4dd9a8c4"
 ATTEMPT = "0fb8db51740f3f48e2bbcf20b4cbb0cbbe6ac9dc2b931439ba71617c3fb94b89"
 PLAN = "fec4f9d2270a40deebe580e376dfbf23ddb799059b4b67cadef211fa4d9c833a"
+PODMAN = EXAMPLES / "linear-regression-podman-lifecycle-v1"
+REVISION = PROV + "wasRevisionOf"
+DERIVED = PROV + "wasDerivedFrom"
 
 
 class LineageTests(unittest.TestCase):
@@ -47,6 +53,7 @@ class LineageTests(unittest.TestCase):
             "sha256": "f0f50040638411905a6501b968feb6c939d9d5a7d460d017374fad27479be137", "size": 405169,
         }])
         self.assertEqual(edges["plan"]["packageSha256"], PLAN)
+        self.assertEqual(edges["revision"], {"status": "missing"})
         self.assertEqual(edges["coverage"]["record"]["campaignAttemptInventory"], "unassessed")
         for edge in ("scientificAcceptance", "release", "replay"):
             self.assertEqual(edges[edge]["status"], "outside-this-check")
@@ -114,6 +121,124 @@ class LineageTests(unittest.TestCase):
             if role == "plan":
                 self.assertEqual(edges["revision"]["status"], "superseded")
                 self.assertNotEqual(edges["study"]["closureId"], edges["study"]["id"])
+
+    def _edited(self, source, edit):
+        """Recompile a disposable closure so each adverse graph passes byte verification."""
+        recipe = load_recipe(source / "experiment.json")
+        recipe.pop("expectedPackage", None)
+        files = {row["path"]: (source / row["source"]).read_bytes() for row in recipe["members"]}
+        crate = json_value(files["ro-crate-metadata.json"])
+        nodes = {node["@id"]: node for node in crate["@graph"]}
+        edit(nodes, files)
+        crate["@graph"] = list(nodes.values())
+        files["ro-crate-metadata.json"] = canonical(crate)
+        with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+            path = Path(tmp) / "experiment.json"
+            recipe["members"] = []
+            for name, data in files.items():
+                test_revision._store_catalog_member(path, recipe, name, data)
+            path.write_bytes(canonical(recipe))
+            package = Path(tmp) / "edited.zip"
+            digest = compile_package(path, package)["packageSha256"]
+            return inspect_lineage(package, expected_sha256=digest)["relationships"]
+
+    def test_muon_cannot_acquire_an_unresolved_or_foreign_revision(self):
+        parent = next(PODMAN.rglob("parent-plan-package.zip"))
+        path = parent.relative_to(PODMAN).as_posix()
+        for retained in (False, True):
+            def edit(nodes, files, include=retained):
+                nodes["./"][REVISION] = {"@id": path}
+                if include:
+                    files[path] = parent.read_bytes()
+                    nodes[path] = {"@id": path, "@type": "File", "sha256": sha256_file(parent),
+                                   "contentSize": len(files[path])}
+                    nodes["./"]["hasPart"].append({"@id": path})
+
+            with self.subTest(retained=retained):
+                edges = self._edited(FINAL, edit)
+                self.assertEqual(edges["revision"]["status"], "conflicting")
+                for edge in ("attempt", "plan", "localPublication"):
+                    self.assertEqual(edges[edge]["status"], "verified", edges[edge])
+
+    def test_plan_revision_checks_same_study_and_prior_runner(self):
+        def edit(nodes, files, case):
+            root = nodes["./"]
+            path = root[REVISION]["@id"]
+            runner = nodes["experiment/runner.json"]
+            previous = nodes[runner[REVISION]["@id"]]
+            if case == "study":
+                root["identifier"] = "different-study"
+            elif case == "size":
+                nodes[path]["contentSize"] += 1
+            elif case == "protocol":
+                files[root["mainEntity"]["@id"]] += b"changed"
+            elif case == "previous":
+                previous["sha256"] = "a" * 64
+            elif case == "derivation":
+                previous[DERIVED] = {"@id": "experiment/runner.json"}
+            elif case == "unlisted":
+                root["hasPart"].remove({"@id": path})
+            elif case == "orphan":
+                del root[REVISION]
+            elif case == "protocol-claim":
+                nodes[root["mainEntity"]["@id"]][REVISION] = runner[REVISION]
+            else:
+                renamed = (path.replace(path.split("/")[2], "a" * 64) if case == "path"
+                           else path.replace("parent-plan", "parent-attempt"))
+                root["hasPart"].remove({"@id": path})
+                root["hasPart"].append({"@id": renamed})
+                root[REVISION] = previous[DERIVED] = {"@id": renamed}
+                nodes[renamed] = {**nodes.pop(path), "@id": renamed}
+                files[renamed] = files.pop(path)
+
+        for case in ("study", "size", "protocol", "previous", "derivation", "unlisted", "orphan",
+                     "protocol-claim", "path", "kind"):
+            with self.subTest(case=case):
+                edges = self._edited(PODMAN, lambda nodes, files, c=case: edit(nodes, files, c))
+                self.assertEqual(edges["revision"]["status"], "conflicting")
+
+    def test_attempt_revision_is_preserved_by_the_runner_and_finalizer(self):
+        fixture = test_revision.RevisionTests()
+        parent, _, _, selected = fixture._attempt(self.root)
+        revised = self.root / "revised.zip"
+        digest = sha256_file(parent)
+        revise_package(parent, fixture._revision_recipe(self.root), revised,
+                       expected_sha256=digest, attempt_id=selected)
+        work = self.root / "second"
+        work.mkdir()
+        attempt, _, _, selected = fixture._attempt(work, revised.with_suffix(".source") / "experiment.json")
+        final = self.root / "final.zip"
+        note = self.root / "note.md"
+        note.write_bytes(b"Synthetic revision fixture.\n")
+        finalize_package(attempt, final, expected_sha256=sha256_file(attempt), attempt_id=selected,
+                         experiment_id="revision-final", title="Synthetic revision", decision_path=note,
+                         review_path=note, decision_summary="Synthetic", review_summary="Fixture", reviewer_name="Fixture")
+        for package in (revised, attempt, final):
+            with self.subTest(package=package.name):
+                result = inspect_lineage(package, expected_sha256=sha256_file(package))
+                self.assertEqual(result["relationships"]["revision"], {
+                    "status": "superseded", "reference": f"evidence/revisions/{digest}/parent-attempt-package.zip",
+                    "packageSha256": digest})
+
+        def erase(nodes, files):
+            root = nodes["./"]
+            root.pop(REVISION)
+            protocol = nodes[root["mainEntity"]["@id"]]
+            protocol.pop(REVISION)
+            protocol.pop(DERIVED)
+
+        def replace_protocol(nodes, files):
+            protocol = nodes[nodes["./"]["mainEntity"]["@id"]]
+            prior = nodes.pop(protocol[REVISION]["@id"])
+            data = files[protocol["@id"]]
+            urn = "urn:sha256:" + sha256(data)
+            protocol[REVISION] = {"@id": urn}
+            nodes[urn] = {**prior, "@id": urn, "sha256": sha256(data), "contentSize": len(data)}
+
+        for package, edit in ((final, erase), (attempt, erase), (revised, replace_protocol)):
+            with self.subTest(package=package):
+                edges = self._edited(package.with_suffix(".source"), edit)
+                self.assertEqual(edges["revision"]["status"], "conflicting")
 
     def test_campaign_keeps_the_partial_denominator(self):
         fixture = test_protocol_coverage.ProtocolCoverageTests()
