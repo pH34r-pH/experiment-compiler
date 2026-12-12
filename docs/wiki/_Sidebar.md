@@ -1,6 +1,7 @@
 # Experiment Compiler
 
 - [Home](Home.md)
+- [Architecture tour](https://github.com/pH34r-pH/experiment-compiler/blob/main/docs/architecture-guide.md)
 - [Architecture](Architecture.md)
 - [Quickstart](Quickstart.md)
 - [Agent-first onboarding](https://github.com/pH34r-pH/experiment-compiler/blob/main/docs/agent-onboarding.md)
