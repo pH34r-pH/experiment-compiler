@@ -12,6 +12,20 @@ Compilation checks hashes before packaging, preserves raw input bytes, sorts arc
 
 Verification checks the exact member inventory, digests, sizes and JSON syntax. It rejects duplicate keys, non-finite decoded numbers, unsafe paths, symlinks, encrypted ZIPs, special files, and missing or unlisted members. Compile and verify both reject embedded Git LFS placeholders. Experiment Compiler imposes no format-level member-count, per-file, or total-byte ceiling: those limits are not part of RO-Crate, CWL, ACM artifact evaluation, or the Compiled Experiment scientific contract. Package verification hashes members incrementally from disk. Repository/venue quotas are enforced only by the publication adapter or destination that actually has them. The verifier never extracts files or runs packaged code. Local source directories must not be concurrently modified by an adversary (this is not an operating-system sandbox).
 
+The writer streams each source into a seekable temporary ZIP in the output
+directory. All paths, including the manifest, participate in the same sort.
+Each member receives its own compression level and known expanded size.
+The standard library chooses ZIP64 headers from those sizes, offsets and
+member count. No size threshold or pin changes the encoding. Verification
+and the complete or manifest pin checks precede atomic publication.
+Existing large outputs are compared in chunks. The manifest, parsed JSON
+and caller-owned in-memory closures still need memory.
+
+Previously, unpinned inputs over 64 MiB could produce a manifest-last ZIP.
+Retain any such delivered ZIP under its original exact digest. A content
+pin can identify the same manifest across encodings. It never relaxes a
+complete ZIP pin, and the writer never retries with an alternate encoding.
+
 The small [Git LFS pointer format](https://github.com/git-lfs/git-lfs/blob/main/docs/spec.md#the-pointer)
 check includes recognized legacy version headers and extension records.
 

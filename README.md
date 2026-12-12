@@ -11,6 +11,9 @@ Experiment Compiler packages explicit source bytes, standards metadata, dependen
 
 It does **not** define the science, fill in a missing method, infer a conclusion, or require a hosted service.
 
+To inspect a delivered package and follow the selected attempt, plan,
+outputs and campaign coverage, use the [offline lineage query](docs/integration-contracts.md#offline-lineage-query).
+
 ## Releases
 
 The published alpha release [`v0.1.0a1`](https://github.com/pH34r-pH/experiment-compiler/releases/tag/v0.1.0a1) provides the attested wheel, historical compatibility ZIP (`15,296` bytes, SHA-256 `45ab246ccfd4ca636e1ad50e8edf068125a111b46b6bcb2b86ac1d811f523341`), `SHA256SUMS`, and scoped build/verification receipts as a convenient download path. The checked-in recipes under `examples/` remain the reproducible source of truth.

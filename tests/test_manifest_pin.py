@@ -193,7 +193,7 @@ class CompileWithManifestPinTests(StagedTestCase):
                                  ({**complete, "manifestSha256": DIGEST_A}, "the content changed"),
                                  (complete, f"this build's manifestSha256 is {digest}")):
             recipe_path = self.stage(example, **pin)
-            with mock.patch.object(core, "_legacy_compatibility_bytes", lambda recipe, root, stored=stored: stored):
+            with mock.patch.object(core, "write_zip", lambda stream, *_args, stored=stored: stream.write(stored)):
                 with self.assertRaises(PackageError) as caught:
                     core.compile_package(recipe_path, self.dir / "out.zip")
             self.assertIn("Built ZIP differs from pinned compatibility target", str(caught.exception))

@@ -4,5 +4,6 @@ __pycache__/
 .venv/
 /build/*
 !/build/archive-read-policy/
+!/build/archive-linkage/
 dist/
 .pytest_cache/

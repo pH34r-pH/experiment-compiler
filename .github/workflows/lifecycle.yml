@@ -91,6 +91,7 @@ jobs:
           python -m pip install --disable-pip-version-check "specified-development-tools[authoring] @ git+https://github.com/pH34r-pH/specified-development@460e6e1a7199fc6383ade68c727a72e4a4fb8ee7"
           specified-check-layout --root .
           specified-onboarding onboarding.json --root .
+          specified-onboarding onboarding-archive-linkage.json --root .
       - name: Exercise self-contained scientific source
         run: |
           set -euo pipefail

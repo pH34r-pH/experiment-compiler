@@ -1,0 +1,160 @@
+{
+  "schema_version": 1,
+  "kind": "brownfield-onboarding-record",
+  "repository": "pH34r-pH/experiment-compiler",
+  "baseline_revision": "1b3ac4790ea57d8e88383f7c99f2b80d18d20e2e",
+  "areas": [
+    {
+      "feature_id": "archive-linkage",
+      "paths": [
+        "experiment_compiler/core.py",
+        "experiment_compiler/zip_encoding.py",
+        "experiment_compiler/catalog.py",
+        "experiment_compiler/publication.py",
+        "experiment_compiler/lineage.py",
+        "experiment_compiler/coverage.py"
+      ]
+    }
+  ],
+  "requirements": {
+    "archive-linkage#AL-FR-001": {
+      "sources": [
+        {
+          "kind": "code",
+          "reference": "experiment_compiler/zip_encoding.py"
+        },
+        {
+          "kind": "test",
+          "reference": "tests/test_encoding_roundtrip.py"
+        }
+      ]
+    },
+    "archive-linkage#AL-FR-002": {
+      "sources": [
+        {
+          "kind": "code",
+          "reference": "experiment_compiler/catalog.py"
+        },
+        {
+          "kind": "test",
+          "reference": "tests/test_publication.py::test_pinned_profiles_refuse_changed_sources"
+        }
+      ]
+    },
+    "archive-linkage#AL-FR-003": {
+      "sources": [
+        {
+          "kind": "code",
+          "reference": "experiment_compiler/publication.py"
+        },
+        {
+          "kind": "test",
+          "reference": "tests/test_publication.py::test_inner_integrity_survives_missing_local_publication_member"
+        }
+      ]
+    },
+    "archive-linkage#AL-FR-004": {
+      "sources": [
+        {
+          "kind": "code",
+          "reference": "experiment_compiler/lineage.py"
+        },
+        {
+          "kind": "test",
+          "reference": "tests/test_lineage.py::test_selected_attempt_and_plan_are_exact"
+        }
+      ]
+    },
+    "archive-linkage#AL-FR-005": {
+      "sources": [
+        {
+          "kind": "code",
+          "reference": "experiment_compiler/coverage.py"
+        },
+        {
+          "kind": "test",
+          "reference": "tests/test_lineage.py::test_campaign_keeps_the_partial_denominator"
+        }
+      ]
+    },
+    "archive-linkage#AL-SC-001": {
+      "sources": [
+        {
+          "kind": "documentation",
+          "reference": "spec/features/archive-linkage/index.md"
+        }
+      ]
+    }
+  },
+  "known_defects": [
+    {
+      "requirement": "archive-linkage#AL-FR-001",
+      "observed": "An exported recipe above 64 MiB can select a different encoding on rebuild.",
+      "decision": "specify-intended"
+    },
+    {
+      "requirement": "archive-linkage#AL-FR-002",
+      "observed": "A stale result appears under an unchanged ZIP digest in the legacy catalog.",
+      "decision": "specify-intended"
+    },
+    {
+      "requirement": "archive-linkage#AL-FR-003",
+      "observed": "Local hasPart graph nodes can refer to absent members.",
+      "decision": "specify-intended"
+    }
+  ],
+  "oracle": [
+    {
+      "case": "AL-001",
+      "requirements": [
+        "archive-linkage#AL-FR-001",
+        "archive-linkage#AL-SC-001"
+      ],
+      "expected_source": "accepted-spec"
+    },
+    {
+      "case": "AL-002",
+      "requirements": [
+        "archive-linkage#AL-FR-002",
+        "archive-linkage#AL-SC-001"
+      ],
+      "expected_source": "accepted-spec"
+    },
+    {
+      "case": "AL-003",
+      "requirements": [
+        "archive-linkage#AL-FR-003",
+        "archive-linkage#AL-SC-001"
+      ],
+      "expected_source": "accepted-spec"
+    },
+    {
+      "case": "AL-004",
+      "requirements": [
+        "archive-linkage#AL-FR-004",
+        "archive-linkage#AL-SC-001"
+      ],
+      "expected_source": "accepted-spec"
+    },
+    {
+      "case": "AL-005",
+      "requirements": [
+        "archive-linkage#AL-FR-005",
+        "archive-linkage#AL-SC-001"
+      ],
+      "expected_source": "accepted-spec"
+    }
+  ],
+  "acceptance": {
+    "state": "candidate"
+  },
+  "initial_gaps": [
+    "archive-linkage#AL-FR-001",
+    "archive-linkage#AL-FR-002",
+    "archive-linkage#AL-FR-003",
+    "archive-linkage#AL-FR-004",
+    "archive-linkage#AL-FR-005",
+    "archive-linkage#AL-SC-001"
+  ],
+  "spec_kit_layout": null
+}

@@ -4,7 +4,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-from .core import MANIFEST, _publish_file_once, canonical, compile_package, sha256, unique_paths
+from .core import MANIFEST, _publish_new_file, canonical, compile_package, sha256, unique_paths
 
 
 def compile_source_closure(temporary: Path, output: Path, source_directory: Path,
@@ -45,7 +45,7 @@ def compile_source_closure(temporary: Path, output: Path, source_directory: Path
     source_directory.mkdir(parents=True)
     try:
         shutil.copytree(stage, source_directory, dirs_exist_ok=True)
-        _publish_file_once(temporary_package, output, reuse_identical=False)
+        _publish_new_file(temporary_package, output)
     except BaseException:
         shutil.rmtree(source_directory, ignore_errors=True)
         raise

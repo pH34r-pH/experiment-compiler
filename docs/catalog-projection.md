@@ -17,7 +17,9 @@ without adding an execution to a prospective revision.
 
 Completed execution, a retained interpretation summary, publication review and byte integrity establish different facts. None implies a successful scientific comparison or independent reproduction. Missing references, mismatched denominators and failed scientific checks retain their source-owned meaning in packaged records. Consumers must not synthesize a green scientific verdict from action status, package presence or workflow success.
 
-Pinned lifecycle catalog records verify the deterministic package and every source member before projection. Unpinned prospective descriptions remain available without requiring the full source closure to be built; their presentation is not an integrity verification receipt.
+Pinned legacy and lifecycle catalog records verify the deterministic package and every source member before projection. The reader takes payload facts from that verified ZIP. The recipe still supplies its own ID, title, family and article links. A changed result cannot inherit an earlier package digest. Unpinned prospective lifecycle descriptions read only declared display sources and expose `package: null`. They carry no integrity assurance.
+
+The lifecycle publication profile requires the main protocol, every local root `hasPart` File, execution results and scientific decision Files to resolve to actual inventory members. HTTP(S) references and graph fragments in `hasPart` remain external or contextual. They cannot substitute for retained results. The reader performs no network requests. Plain `verify` checks the graph and the member inventory independently. Use [the lineage query](integration-contracts.md#offline-lineage-query) to check the publication relationship against a delivered ZIP.
 
 ## Exact article reference contract v1
 

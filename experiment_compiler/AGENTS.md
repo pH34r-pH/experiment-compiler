@@ -9,6 +9,8 @@ This directory is the implementation of the public compiler and its explicit run
 | `__main__.py` | CLI dispatch for `compile`, `verify`, `describe`, `catalog`, `revise`, and `finalize`. | Users, CI, and package scripts. |
 | `core.py` | Canonical JSON/path/size checks, recipe loading, deterministic manifest construction, and lifecycle crate validation. | `assembly.py`, `catalog.py`, tests, CLI. |
 | `assembly.py` | Copies declared source bytes into a deterministic ZIP without executing them. | `core.compile_package`, compiler tests. |
+| `zip_encoding.py` | Streams the historical sorted ZIP layout for all pin combinations. | `core.py`, encoding tests. |
+| `publication.py` / `lineage.py` | Check promised local files and inspect retained parent, plan and coverage relationships. | Catalog, Archive and `inspect-lineage`. |
 | `runner_cli.py` | Explicit opt-in command-line adapter for execution and operator signals. | `runner.py`, lifecycle CI. |
 | `runner.py` | Run and recovery orchestration, attempt staging, and result package creation. | `runner_cli.py`, runner tests, lifecycle workflow. |
 | `runner_admission.py` | Package verification, dependency and worker admission, CWL requirements, job inputs, and engine mode. | Runner, native controller, and Actions projection. |

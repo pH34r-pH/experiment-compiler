@@ -8,6 +8,10 @@
     {
       "label": "Archive read policy",
       "document": "experiment-compiler/archive-read-policy"
+    },
+    {
+      "label": "Archive linkage",
+      "document": "experiment-compiler/archive-linkage"
     }
   ]
 }

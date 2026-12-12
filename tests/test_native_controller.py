@@ -1,6 +1,6 @@
 """Offline injected-authority fixtures; no native process or physical qualification."""
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta
 import hashlib
 import json
 import os
@@ -54,7 +54,10 @@ class FixtureAuthority:
         self.executed_requests.append(request)
         if self.failure == "execute":
             raise OSError("fixture worker outcome unknown")
-        return {"status": self.outcome, "endedAt": datetime.now(timezone.utc).isoformat(),
+        # This simulated worker reports exactly ten milliseconds of work.
+        # A host wall-clock adjustment must not reverse synthetic timestamps.
+        started = datetime.fromisoformat(json.loads(self.retained[-1])["startedAt"])
+        return {"status": self.outcome, "endedAt": (started + timedelta(milliseconds=10)).isoformat(),
                 "wallSeconds": 0.01, "exitCode": 0 if self.outcome == "succeeded" else 1,
                 "collectionErrors": [], "resourceMeasurements": {"peakProcessMemoryBytes": None, "cpuSeconds": None}}
 

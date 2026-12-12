@@ -12,7 +12,6 @@ import math
 import os
 import platform
 import re
-import shutil
 import stat
 import struct
 import tempfile
@@ -20,18 +19,21 @@ import time
 import unicodedata
 import zipfile
 import zlib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from shutil import copyfileobj
 from typing import Any, BinaryIO, NamedTuple
 
 from . import __version__
 from .archive_policy import ArchiveMemberReader, PackageError as PackageError, PackageReadPolicy
+from .zip_encoding import EPOCH as EPOCH, write_zip
 
 MANIFEST = "experiment-package-manifest.json"
 SHA256 = re.compile(r"[0-9a-f]{64}")
 SHA1 = re.compile(r"[0-9a-f]{40}")
 FAMILY_URL_PREFIX = "https://experiments.tyharbin.com/#family-"
 FAMILY_ID = re.compile(re.escape(FAMILY_URL_PREFIX) + r"[a-z0-9]+(?:-[a-z0-9]+)*")
-EPOCH = (1980, 1, 1, 0, 0, 0)
 _LFS_POINTER_MAX_BYTES = 1024
 _LFS_VERSION_LINES = {
     b"version https://git-lfs.github.com/spec/v1",
@@ -258,7 +260,11 @@ def _validate_recipe_metadata(recipe: dict) -> None:
 
 
 def load_recipe(path: Path) -> dict:
-    recipe = json_value(bounded_read(path))
+    return _parse_recipe(bounded_read(path))
+
+
+def _parse_recipe(data: bytes) -> dict:
+    recipe = json_value(data)
     required = {"buildRecipeVersion", "id", "title", "profile", "manifest", "members"}
     optional = {"expectedPackage", "relatedArticles", "isPartOf", "archivalRelease"}
     if not isinstance(recipe, dict) or not required <= set(recipe) or set(recipe) - required - optional:
@@ -343,12 +349,17 @@ def _is_git_lfs_pointer(data: bytes | bytearray) -> bool:
             all(_LFS_EXTENSION_LINE.fullmatch(line) for line in lines[1:-2]))
 
 
-def _require_identical(path: Path, data: bytes) -> None:
-    if bounded_read(path) != data:
-        raise PackageError(f"Output already exists with different bytes: {path}")
+def _require_identical(path: Path, data: bytes | Path | None) -> None:
+    if data is None:
+        raise FileExistsError(f"Output already exists: {path}")
+    if path.is_file() and not path.is_symlink():
+        identical = _files_equal(path, data) if isinstance(data, Path) else bounded_read(path) == data
+        if identical:
+            return
+    raise PackageError(f"Output already exists with different bytes: {path}")
 
 
-def _publish_without_hard_links(temporary: Path, path: Path, data: bytes, *, wait_seconds: float = 30.0) -> None:
+def _publish_without_hard_links(temporary: Path, path: Path, data: bytes | Path | None, *, wait_seconds: float = 30.0) -> None:
     """Exclusive publish for a file system without hard links: a lock file serialises writers of one output path.
 
     ``exists()`` followed by ``os.replace`` alone would be a check-then-act race that can replace another writer's file.  The lock
@@ -376,6 +387,16 @@ def _publish_without_hard_links(temporary: Path, path: Path, data: bytes, *, wai
         lock.unlink(missing_ok=True)
 
 
+def _publish_completed(temporary: Path, path: Path, data: bytes | Path | None) -> None:
+    """Both paths share a directory. None requires a genuinely new output."""
+    try:
+        os.link(temporary, path)
+    except FileExistsError:
+        _require_identical(path, data)
+    except OSError:
+        _publish_without_hard_links(temporary, path, data)
+
+
 def write_once(path: Path, data: bytes) -> None:
     """Idempotent for identical bytes; never overwrite a different existing file; never expose a partial file.
 
@@ -395,22 +416,9 @@ def write_once(path: Path, data: bytes) -> None:
             out.write(data)
             out.flush()
             os.fsync(out.fileno())
-        try:
-            os.link(temporary, path)  # atomic, exclusive, never overwrites
-        except FileExistsError:
-            _require_identical(path, data)
-        except OSError:  # no hard links on this file system
-            _publish_without_hard_links(temporary, path, data)
+        _publish_completed(temporary, path, data)
     finally:
         temporary.unlink(missing_ok=True)
-
-
-def _zip_info(name: str) -> zipfile.ZipInfo:
-    info = zipfile.ZipInfo(name, EPOCH)
-    info.create_system = 3
-    info.compress_type = zipfile.ZIP_DEFLATED
-    info.external_attr = 0o100644 << 16
-    return info
 
 
 def _validate_source_member(root: Path, item: dict) -> Path:
@@ -431,44 +439,6 @@ def _validate_source_member(root: Path, item: dict) -> Path:
     return source
 
 
-def _legacy_compatibility_bytes(recipe: dict, root: Path) -> bytes:
-    """Preserve byte-identical historical fixtures that already pin whole ZIP bytes."""
-    files: dict[str, bytes] = {}
-    for item in recipe["members"]:
-        source = _validate_source_member(root, item)
-        files[item["path"]] = bounded_read(source)
-    files[MANIFEST] = canonical(manifest_for(recipe))
-    target = io.BytesIO()
-    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-        for name, data in sorted(files.items()):
-            archive.writestr(_zip_info(name), data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
-    return target.getvalue()
-
-
-def _write_streaming_zip(recipe: dict, root: Path, target: Path) -> None:
-    sources = {
-        item["path"]: _validate_source_member(root, item)
-        for item in recipe["members"]
-    }
-    with zipfile.ZipFile(
-        target, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9, allowZip64=True
-    ) as archive:
-        for name, source in sorted(sources.items()):
-            info = _zip_info(name)
-            size = source.stat().st_size
-            info.file_size = size
-            with source.open("rb") as src, archive.open(
-                info, "w", force_zip64=size >= zipfile.ZIP64_LIMIT
-            ) as dst:
-                shutil.copyfileobj(src, dst, length=1024 * 1024)
-        archive.writestr(
-            _zip_info(MANIFEST),
-            canonical(manifest_for(recipe)),
-            compress_type=zipfile.ZIP_DEFLATED,
-            compresslevel=9,
-        )
-
-
 def _files_equal(left: Path, right: Path) -> bool:
     if left.stat().st_size != right.stat().st_size:
         return False
@@ -482,22 +452,19 @@ def _files_equal(left: Path, right: Path) -> bool:
                 return True
 
 
-def _publish_file_once(source: Path, output: Path, *, reuse_identical: bool = True) -> None:
-    """Publish a completed package without overwriting different existing bytes."""
+def _publish_new_file(source: Path, output: Path) -> None:
+    """Publish an exported package exclusively, even across file systems."""
     output.parent.mkdir(parents=True, exist_ok=True)
-    if output.exists() or output.is_symlink():
-        if reuse_identical and output.is_file() and not output.is_symlink() and _files_equal(source, output):
-            return
-        raise PackageError(f"Output already exists with different bytes: {output}")
-    created = False
+    fd, name = tempfile.mkstemp(prefix=".write-once-", suffix=".tmp", dir=output.parent)
+    temporary = Path(name)
     try:
-        with source.open("rb") as src, output.open("xb") as dst:
-            created = True
-            shutil.copyfileobj(src, dst, length=1024 * 1024)
-    except BaseException:
-        if created:
-            output.unlink(missing_ok=True)
-        raise
+        with os.fdopen(fd, "wb") as dst, source.open("rb") as src:
+            copyfileobj(src, dst, length=1024 * 1024)
+            dst.flush()
+            os.fsync(dst.fileno())
+        _publish_completed(temporary, output, None)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _pin_mismatch(recipe: dict) -> str:
@@ -514,35 +481,36 @@ def _pin_mismatch(recipe: dict) -> str:
     return f"Built ZIP differs from pinned compatibility target; do not update the target blindly ({detail}; zlib {zlib.ZLIB_RUNTIME_VERSION})"
 
 
-def compile_package(recipe_path: Path, output: Path) -> dict:
-    recipe = load_recipe(recipe_path)
-    root = recipe_path.parent.resolve()
-    expected = recipe.get("expectedPackage")
+class _PackagePinMismatch(PackageError):
+    """A complete ZIP pin failed before any member was interpreted."""
 
-    # Preserve the historical deterministic ZIP byte layout for ordinary small
-    # packages. This threshold chooses an assembly implementation only; it is
-    # not an artifact validity limit. Larger packages transparently stream.
-    use_legacy_assembly = sum(item["size"] for item in recipe["members"]) <= 64 * 1024 * 1024
-    if expected is not None or use_legacy_assembly:
-        data = _legacy_compatibility_bytes(recipe, root)
-        complete = _complete_pin(recipe)
-        if complete is not None and (sha256(data), len(data)) != (complete["sha256"], complete["size"]):
-            raise PackageError(_pin_mismatch(recipe))
-        report = verify_bytes(data, recipe=recipe)
-        write_once(output, data)
-    else:
-        output.parent.mkdir(parents=True, exist_ok=True)
-        fd, temporary_name = tempfile.mkstemp(
-            prefix=".experiment-compiler-", suffix=".zip", dir=output.parent
-        )
-        os.close(fd)
-        temporary = Path(temporary_name)
-        try:
-            _write_streaming_zip(recipe, root, temporary)
-            report = verify_package(temporary, recipe=recipe)
-            _publish_file_once(temporary, output)
-        finally:
-            temporary.unlink(missing_ok=True)
+
+@contextmanager
+def _verified_build(recipe: dict, root: Path, directory: Path) -> Iterator[tuple[Path, dict]]:
+    """Compile and verify one recipe snapshot for publication or projection."""
+    sources = {item["path"]: _validate_source_member(root, item) for item in recipe["members"]}
+    directory.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=".experiment-compiler-", suffix=".zip", dir=directory)
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, "w+b") as stream:
+            write_zip(stream, sources, MANIFEST, canonical(manifest_for(recipe)))
+            stream.flush()
+            os.fsync(stream.fileno())
+            try:
+                report = _verify_file_stream(stream, recipe=recipe)
+            except _PackagePinMismatch as exc:
+                raise PackageError(_pin_mismatch(recipe)) from exc
+        yield temporary, report
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def compile_package(recipe_path: Path, output: Path) -> dict:
+    data = bounded_read(recipe_path)
+    recipe = _parse_recipe(data)
+    with _verified_build(recipe, recipe_path.parent.resolve(), output.parent) as (temporary, report):
+        _publish_completed(temporary, output, temporary)
 
     return {
         **report,
@@ -550,10 +518,11 @@ def compile_package(recipe_path: Path, output: Path) -> dict:
             "compilerVersion": __version__,
             "python": platform.python_version(),
             "zlib": zlib.ZLIB_RUNTIME_VERSION,
-            "recipeSha256": sha256_file(recipe_path),
+            "recipeSha256": sha256(data),
             "profile": recipe["profile"],
         },
     }
+
 
 def _lifecycle_graph(crate: Any) -> tuple[list, dict[str, dict]]:
     if not isinstance(crate, dict) or not isinstance(crate.get("@graph"), list):
@@ -842,7 +811,7 @@ def _verification_basis(package_sha256: str, package_size: int,
         raise PackageError("Package SHA-256 mismatch")
     expected = _complete_pin(recipe)
     if expected and (package_sha256, package_size) != (expected["sha256"], expected["size"]):
-        raise PackageError("Package differs from recipe compatibility target")
+        raise _PackagePinMismatch("Package differs from recipe compatibility target")
     if expected or expected_sha256:
         return "complete-package-sha256"
     return "reviewed-recipe" if recipe else "internal-consistency"

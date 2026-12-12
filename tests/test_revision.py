@@ -97,27 +97,25 @@ def _retained_attempt_digests(attempt: Path) -> dict[Path, str]:
 
 
 def _fail_package_write(output: Path):
-    copy_file = shutil.copyfileobj
-
     def fail_selected_write(source, destination, length=0):
-        if Path(destination.name) == output:
-            destination.write(b"incomplete fixture")
-            raise OSError("synthetic package write error")
-        return copy_file(source, destination, length)
+        destination.write(b"incomplete fixture")
+        if output.exists():
+            raise AssertionError("Partial package was already visible at its destination")
+        raise OSError("synthetic package write error")
 
-    return patch.object(shutil, "copyfileobj", side_effect=fail_selected_write)
+    return patch("experiment_compiler.core.copyfileobj", side_effect=fail_selected_write)
 
 
 def _publish_concurrent_output(output: Path, content: bytes):
-    open_path = Path.open
+    link = os.link
 
-    def open_with_existing_output(path, mode="r", *args, **kwargs):
-        if path == output and mode == "xb":
-            with open_path(path, "xb") as other_writer:
+    def link_with_existing_output(source, path, *args, **kwargs):
+        if path == output:
+            with path.open("xb") as other_writer:
                 other_writer.write(content)
-        return open_path(path, mode, *args, **kwargs)
+        return link(source, path, *args, **kwargs)
 
-    return patch.object(Path, "open", new=open_with_existing_output)
+    return patch.object(os, "link", new=link_with_existing_output)
 
 
 class RevisionTests(unittest.TestCase):
