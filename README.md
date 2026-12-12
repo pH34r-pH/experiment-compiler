@@ -11,6 +11,8 @@ Experiment Compiler packages explicit source bytes, standards metadata, dependen
 
 It does **not** define the science, fill in a missing method, infer a conclusion, or require a hosted service.
 
+**[Walk through the architecture with real packages](docs/architecture-guide.md)** — build a small ZIP, trace a finalized attempt back to its plan and check the exact bytes preserved by Compiled Experiments.
+
 To inspect a delivered package and follow the selected attempt, plan,
 outputs and campaign coverage, use the [offline lineage query](docs/integration-contracts.md#offline-lineage-query).
 

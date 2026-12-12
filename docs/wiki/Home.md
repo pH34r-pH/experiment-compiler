@@ -30,6 +30,7 @@ reviewed result / publication artifact
 
 ## Start here
 
+- [Build a package and trace its lineage](https://github.com/pH34r-pH/experiment-compiler/blob/main/docs/architecture-guide.md)
 - [Architecture](Architecture.md)
 - [Quickstart](Quickstart.md)
 - [Package profiles](Package-Profiles.md)
