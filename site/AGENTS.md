@@ -2,7 +2,7 @@
 
 This directory is the hand-authored static presentation surface. It is not the experiment registry.
 
-- `assets/` contains presentation JavaScript and CSS.
+- `assets/` contains presentation JavaScript and CSS. `assets/tokens.css` is a vendored copy of the shared house style tokens; replace it from its source rather than editing it here.
 - `index.html` is the site shell.
 - `data/*.schema.json` defines the schemas for derived catalog and article-reference data.
 - `data/experiments.json` is not checked in; `scripts/build_pages_site.py` derives it from authoritative recipes under [`examples/`](../examples/).
