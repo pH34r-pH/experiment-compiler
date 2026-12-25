@@ -1,0 +1,224 @@
+/* Composite Style Archetypes — Shared Structural Spine & House Brand Tokens
+ * Synthesized from Apple HIG, Google Material 3, Microsoft Fluent 2,
+ * IBM Carbon, Atlassian ADS, Ant Design, and the Tone stylistic reference corpus.
+ *
+ * Usage:
+ *   <html data-register="instrument" data-theme="dark">
+ *   <html data-register="folio" data-theme="light">
+ *   <html data-register="nocturnal" data-theme="dark">
+ *   <html data-register="hardware" data-theme="light">
+ */
+
+:root {
+  /* === 1. Spacing Ladder (Carbon 2/4/8px + Atlassian space.* + Ant 8+8n) === */
+  --sp-0: 0px;
+  --sp-1: 2px;
+  --sp-2: 4px;
+  --sp-3: 8px;
+  --sp-4: 12px;
+  --sp-5: 16px;
+  --sp-6: 24px;
+  --sp-7: 32px;
+  --sp-8: 40px;
+  --sp-9: 48px;
+  --sp-10: 64px;
+  --sp-11: 80px;
+  --sp-12: 96px;
+  --sp-13: 160px;
+
+  /* === 2. Responsive Breakpoints (Material 3 Window Size Classes — reference) === */
+  --bp-medium: 600px;
+  --bp-expanded: 840px;
+  --bp-large: 1200px;
+  --bp-xlarge: 1600px;
+
+  /* === 3. Shell & Control Geometry (Ant + Carbon + Portfolio 2071 + Apple HIG) === */
+  --header-h: 58px;
+  --subheader-h: 48px;
+  --sider-w: 220px;
+  --sider-collapsed-w: 72px;
+  --content-editorial: 68ch;
+  --content-max: 1180px;
+  --content-wide: 1440px;
+  --control-h: 34px;
+  --touch-min: 44px;
+  --rail: 1px;
+  --radius-sharp: 2px;
+  --radius-soft: 6px;
+  --radius-pad: 8px;
+  --chamfer: 10px;
+
+  /* === 4. Typography Spine === */
+  --font-display: "Space Grotesk", "Nimbus Sans Narrow", Inter, system-ui, sans-serif;
+  --font-sans: "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-serif: "Brygada 1918", "Source Serif 4", Georgia, Cambria, serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  /* Productive vs. Expressive base metrics */
+  --text-productive: 0.875rem;   /* 14px */
+  --leading-productive: 1.45;
+  --text-expressive: 1.0625rem;  /* 17px */
+  --leading-expressive: 1.6;
+  --text-meta: 0.6875rem;        /* 11px — mono metadata rail */
+  --tracking-meta: 0.1em;
+
+  /* === 5. Motion (Mechanical & Tactile — Portfolio 2071 + Pulse) === */
+  --dur-fast: 120ms;
+  --dur-hit: 155ms;
+  --dur-base: 220ms;
+  --dur-slow: 420ms;
+  --ease-mechanical: cubic-bezier(0.2, 0.85, 0.2, 1);
+  --ease-cut: cubic-bezier(0.7, 0, 0.3, 1);
+  --ease-camera: cubic-bezier(0.65, 0, 0.35, 1);
+
+  /* === Default Register: Instrument (Light) === */
+  --bg: #f4f9fd;
+  --surface: #ffffff;
+  --surface-recessed: #e8f2fa;
+  --ink: #041a2e;
+  --muted: #41617a;
+  --line: rgba(8, 74, 122, 0.22);
+  --accent: #006ce0;
+  --accent-strong: #0055b3;
+  --accent-soft: rgba(0, 108, 224, 0.12);
+  --signal: #925019;
+  --danger: #b42318;
+  --ok: #096d69;
+  --radius: var(--radius-sharp);
+  color-scheme: light;
+}
+
+/* === Register A: Instrument (Dark — 2071 / BR2049 Scan) === */
+:root[data-register="instrument"][data-theme="dark"],
+:root:not([data-register])[data-theme="dark"] {
+  --bg: #00070d;
+  --surface: #041526;
+  --surface-recessed: #001220;
+  --ink: #edf7ff;
+  --muted: #9abbd1;
+  --line: rgba(91, 190, 255, 0.24);
+  --accent: #29a7ff;
+  --accent-strong: #69c6ff;
+  --accent-soft: rgba(41, 167, 255, 0.14);
+  --signal: #f3b63a;
+  --danger: #ff6b6b;
+  --ok: #4fd1c5;
+  --radius: var(--radius-sharp);
+  color-scheme: dark;
+}
+
+/* === Register B: Folio (Light — Archival Paper / Vellum) === */
+:root[data-register="folio"] {
+  --bg: #f6f3eb;
+  --surface: #fffdf7;
+  --surface-recessed: #ebe6d9;
+  --ink: #172320;
+  --muted: #54615b;
+  --line: #c8ccc0;
+  --accent: #143f37;
+  --accent-strong: #0d2b25;
+  --accent-soft: rgba(20, 63, 55, 0.10);
+  --signal: #974024;
+  --danger: #9a3824;
+  --ok: #245b46;
+  --radius: var(--radius-soft);
+  color-scheme: light;
+}
+
+/* === Register B: Folio (Dark — Deep Cloth / Reading Room) === */
+:root[data-register="folio"][data-theme="dark"] {
+  --bg: #111a18;
+  --surface: #182522;
+  --surface-recessed: #0d1412;
+  --ink: #e7ece9;
+  --muted: #9dadac;
+  --line: #33463d;
+  --accent: #86d3ae;
+  --accent-strong: #a7e4c7;
+  --accent-soft: rgba(134, 211, 174, 0.12);
+  --signal: #f3b63a;
+  --danger: #e57373;
+  --ok: #86d3ae;
+  --radius: var(--radius-soft);
+  color-scheme: dark;
+}
+
+/* === Register C: Nocturnal (Dark-first — Noir Chamber / BSS / Tarot / RECK) === */
+:root[data-register="nocturnal"] {
+  --bg: #0b1218;
+  --surface: #111920;
+  --surface-recessed: #070c11;
+  --ink: #f1e6cd;
+  --muted: #b4b5a8;
+  --line: #39444a;
+  --accent: #d8bb8b;
+  --accent-strong: #f0d7a8;
+  --accent-soft: rgba(216, 187, 139, 0.14);
+  --signal: #97afcd;
+  --danger: #e06c65;
+  --ok: #7ec4b6;
+  --radius: var(--radius-sharp);
+  color-scheme: dark;
+}
+
+/* === Register D: Hardware (Tactile Bench — Pulse / Motion Studio / ARCC) === */
+:root[data-register="hardware"] {
+  --bg: #f3f2ee;
+  --surface: #fffefa;
+  --surface-recessed: #191918;
+  --ink: #242422;
+  --muted: #73726f;
+  --line: #e3e2dd;
+  --accent: #ff6035;
+  --accent-strong: #e04a20;
+  --accent-soft: rgba(255, 96, 53, 0.12);
+  --signal: #368de7;
+  --danger: #d93829;
+  --ok: #2d8a68;
+  --radius: var(--radius-pad);
+  color-scheme: light;
+}
+
+/* === Adaptive Touch Ergonomics (Apple HIG + Ant Design) === */
+@media (pointer: coarse) {
+  :root {
+    --control-h: var(--touch-min);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur-hit: 0ms;
+    --dur-base: 0ms;
+    --dur-slow: 0ms;
+  }
+}
+
+/* === Composable Layout Primitives (Atlassian ADS + Fluent 2) === */
+.meta-rail {
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+  font-weight: 700;
+  letter-spacing: var(--tracking-meta);
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--stack-gap, var(--sp-5));
+}
+
+.inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--inline-gap, var(--sp-3));
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}

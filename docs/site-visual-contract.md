@@ -4,20 +4,30 @@ The public Compiler site is the presentation surface for the derived catalog.
 This contract aligns it with the Portfolio 2071 interface language without
 coupling the two sites or copying Portfolio's research/runtime features.
 
-## Shared 2071 tokens
+## Shared tokens
+
+The site uses the house `instrument` register, in layout mode M4 (structured
+knowledge) with M1 (editorial reading). `site/assets/tokens.css` is a verbatim
+copy of the shared house tokens and owns the palette, `--sp-*` spacing ladder,
+type, motion, and shell geometry. Do not edit it here; replace it from its
+source. `site/assets/site.css` loads after it and defines only Compiler-specific
+roles such as glass panels.
 
 The shell uses the `TJHG / experiments` wordmark, a fixed 58px navigation rail,
-compact monospace labels, and the bundled Long Measure display face for titles
-and catalog names. The default light environment is blue-white; the dark
-environment is blue-black:
+a 1180px content shell, 11px monospace metadata rails with tabular numerals, and
+the bundled Long Measure display face for titles and catalog names. The default
+environment is the blue-black dark one; the light environment is blue-white:
 
-| Role | Light | Dark |
+| Role | Dark | Light |
 | --- | --- | --- |
-| field | `#f4f9fd` | `#00070d` |
-| ink | `#071724` | `#edf7ff` |
-| muted | `#425768` | `#9db5c6` |
-| rule | `#9bb2c3` | `#24445c` |
-| active signal | `#006fc7` | `#29a7ff` |
+| field | `#00070d` | `#f4f9fd` |
+| ink | `#edf7ff` | `#041a2e` |
+| muted | `#9abbd1` | `#41617a` |
+| rule | `rgba(91, 190, 255, .24)` | `rgba(8, 74, 122, .22)` |
+| active signal | `#29a7ff` | `#006ce0` |
+
+Layout breakpoints follow the Material 3 window classes at 600, 840, and 1200px.
+The catalog stays in record-card form below the 1600px extra-large class.
 
 Catalog records, package identity panels, and standards links use a restrained
 refractive-glass treatment: an opaque-enough panel, a visible structural edge,
@@ -28,7 +38,8 @@ the reader's scroll position when motion is allowed.
 
 ## Behavior and accessibility
 
-- Auto, Light, and Dark are explicit controls. The selected value is stored in
+- Auto, Light, and Dark are explicit controls. Dark applies when nothing is
+  stored, including without JavaScript. The selected value is stored in
   `localStorage` under `experiment-theme`, with system preference used only for
   Auto. The preference is local to the Compiler site and is not synchronized
   with Portfolio.
