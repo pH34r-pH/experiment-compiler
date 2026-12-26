@@ -2,12 +2,14 @@
 import copy
 import importlib.util
 import json
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from offline_fixture_helpers import offline_operations
@@ -15,6 +17,7 @@ from repository_profile_helpers import composed_records, projected_trajectory, r
 
 from experiment_compiler.agent_profiles import SOURCE, projection_fingerprint
 from experiment_compiler.archive_policy import PackageReadPolicy, ResourcePolicyError
+from experiment_compiler.attestation import verify_attestation
 from experiment_compiler.core import (
     PackageError,
     canonical,
@@ -79,6 +82,17 @@ class RepositoryAgentProfileTests(unittest.TestCase):
         self.assertEqual(verified["repositoryAgent"]["scope"], "schema-identity-and-disclosure-only")
         self.assertEqual(verified["repositoryAgent"]["acceptance"], "not-evaluated")
         self.assertEqual(verified["repositoryAgent"]["trainingEligibility"], "not-granted")
+
+    def test_private_evaluator_is_ineligible_before_native_verification(self):
+        report, package = self.package(audience="private-evaluator")
+        output = self.root / "attestation.json"
+        with patch("experiment_compiler.attestation.subprocess.run") as native, \
+                self.assertRaisesRegex(PackageError, "Sealed evaluator packages"):
+            verify_attestation(package, report["packageSha256"], repository="fixture/compiler",
+                source_commit="a" * 40, signer_workflow="fixture/compiler/.github/workflows/lifecycle.yml",
+                output=output)
+        native.assert_not_called()
+        self.assertFalse(output.exists())
 
     def test_repository_records_are_budgeted_and_opened_once(self):
         report, package = self.package()
@@ -265,7 +279,25 @@ class RepositoryAgentProfileTests(unittest.TestCase):
             data.symlink_to(moved)
         except (NotImplementedError, PermissionError):
             self.skipTest("symbolic links unavailable")
+        except OSError as exc:
+            # Windows can report ERROR_PRIVILEGE_NOT_HELD as a plain OSError.
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+            self.skipTest("Windows symbolic-link privilege unavailable")
         with self.assertRaisesRegex(PackageError, "exact regular-file inventory|linked paths"):
+            verify_corpus(*paths, **pins)
+
+    def test_corpus_rejects_a_reparse_point_even_with_regular_mode_and_matching_bytes(self):
+        paths, pins, _ = self.corpus_package(*self.corpus_fixture())
+        original = Path.lstat
+
+        def attributed(path):
+            info = original(path)
+            if path == paths[2] / "case.txt":
+                return SimpleNamespace(st_mode=info.st_mode, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            return info
+
+        with patch.object(Path, "lstat", attributed), self.assertRaisesRegex(PackageError, "linked paths"):
             verify_corpus(*paths, **pins)
 
     def test_bound_trajectory_references_require_private_task_and_pinned_source(self):
@@ -361,6 +393,7 @@ class RepositoryAgentProfileTests(unittest.TestCase):
         self.assertEqual(receipt["resultFingerprint"], pins["expected_result_fingerprint"])
         self.assertEqual(receipt["traceDigest"], "sha256:" + sha256(paths[2].read_bytes()))
         self.assertEqual(receipt["packageSha256"], pins["expected_sha256"])
+        self.assertEqual(self.trajectory_cli(paths, pins), receipt)
 
     @unittest.skipUnless(HAS_TRAJECTORY_EXTRA, "install the pinned trajectory extra")
     def test_projected_wire_events_round_trip_through_compiler_readback(self):
@@ -428,14 +461,18 @@ class RepositoryAgentProfileTests(unittest.TestCase):
         self.assertEqual(receipt["acceptance"], "not_evaluated")
         self.assertEqual(receipt["trainingEligibility"], "not-granted")
 
-    @unittest.skipUnless(HAS_TRAJECTORY_EXTRA, "install the pinned trajectory extra")
-    def test_trajectory_command_retains_a_zero_event_provider_failure(self):
-        paths, pins = self.trajectory_package("provider_failure")
+    @staticmethod
+    def trajectory_cli(paths, pins):
         command = [sys.executable, "-m", "experiment_compiler", "verify-trajectory", *(str(path) for path in paths),
                    "--expected-sha256", pins["expected_sha256"], "--expected-result-fingerprint",
                    pins["expected_result_fingerprint"], "--max-trajectory-bytes", str(pins["max_bytes"])]
-        completed = subprocess.run(command, cwd=ROOT, check=True, capture_output=True)
-        receipt = json.loads(completed.stdout)
+        completed = subprocess.run(command, cwd=ROOT, check=True, capture_output=True, timeout=30)
+        return json.loads(completed.stdout)
+
+    @unittest.skipUnless(HAS_TRAJECTORY_EXTRA, "install the pinned trajectory extra")
+    def test_trajectory_command_retains_a_zero_event_provider_failure(self):
+        paths, pins = self.trajectory_package("provider_failure")
+        receipt = self.trajectory_cli(paths, pins)
         self.assertEqual(receipt["terminal"], "provider_failure")
         self.assertEqual(receipt["eventCount"], 0)
         self.assertEqual(receipt["candidateDisposition"], "none")

@@ -40,6 +40,20 @@ def _verification_environment(root):
     return environment
 
 
+def _matches_file(path, expected):
+    try:
+        return sha256_file(path) == expected
+    except (OSError, PackageError):
+        return False
+
+
+def _native_records(data):
+    records = json_value(data)
+    if not isinstance(records, list) or not records or not all(isinstance(row, dict) and row for row in records):
+        raise PackageError("GitHub CLI returned no usable attestation records")
+    return records
+
+
 def verify_attestation(package, expected_sha256, *, repository, source_commit, signer_workflow, output):
     """Verify signed provenance against independently supplied builder identities."""
     if (not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)
@@ -50,9 +64,11 @@ def verify_attestation(package, expected_sha256, *, repository, source_commit, s
     if candidate.get("repositoryAgent", {}).get("audience") == "private-evaluator":
         raise PackageError("Sealed evaluator packages cannot be publication candidates")
     executable = GH_EXECUTABLE
-    if not executable.is_file() or executable.is_symlink():
+    try:
+        verifier_digest = sha256_file(executable)
+    except (OSError, PackageError) as exc:
         _failure_receipt(output, expected_sha256, source_commit, "verifier-unavailable")
-        raise PackageError("Maintained GitHub CLI with attestation verification is required")
+        raise PackageError("Maintained GitHub CLI with attestation verification is required") from exc
     command = [str(executable), "attestation", "verify", str(Path(package).resolve()), "--repo", repository,
                "--source-digest", source_commit, "--source-ref", "refs/heads/main",
                "--signer-workflow", signer_workflow, "--signer-digest", source_commit,
@@ -61,19 +77,20 @@ def verify_attestation(package, expected_sha256, *, repository, source_commit, s
         with tempfile.TemporaryDirectory(prefix="compiler-attestation-") as temporary:
             result = subprocess.run(command, env=_verification_environment(Path(temporary)),
                 capture_output=True, check=True, timeout=120)
-        verified = json_value(result.stdout)
-        if not isinstance(verified, list) or not verified:
-            raise PackageError("GitHub CLI returned no verified attestations")
+        verified = _native_records(result.stdout)
     except (OSError, subprocess.SubprocessError, PackageError) as exc:
         report_failure(_LOGGER, "attestation", "native-verifier", digest=expected_sha256, error=exc)
         _failure_receipt(output, expected_sha256, source_commit, "native-verification-failed")
         raise PackageError("Signed provenance verification failed; no publication is authorized") from exc
-    if sha256_file(Path(package)) != expected_sha256:
+    if not _matches_file(Path(package), expected_sha256):
         _failure_receipt(output, expected_sha256, source_commit, "candidate-changed")
         raise PackageError("Candidate changed during signature verification")
+    if not _matches_file(executable, verifier_digest):
+        _failure_receipt(output, expected_sha256, source_commit, "verifier-changed")
+        raise PackageError("Verifier changed during signature verification")
     # Retain native CLI output, not a worker-supplied assertion that it passed.
     write_once(Path(output), canonical({"schemaVersion": 1, "scope": "verified-build-provenance",
         "packageSha256": expected_sha256, "builderSourceCommit": source_commit,
-        "signerWorkflow": signer_workflow, "verifierSha256": sha256_file(Path(executable)),
+        "signerWorkflow": signer_workflow, "verifierSha256": verifier_digest,
         "verification": verified, "publicationAuthorized": False}))
     return {"status": "signature-verified", "packageSha256": expected_sha256, "publicationAuthorized": False}

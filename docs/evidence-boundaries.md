@@ -16,6 +16,14 @@ The publication attestation helper accepts the same flag for native verifier
 failures. Python callers can configure the `experiment_compiler` logger.
 Use the retained receipts for evidence and the CLI's standalone JSON for automation.
 
+The publication check compares the candidate and the installed GitHub CLI
+against their respective digests before and after native verification. If a
+file disappears or its bytes change between those observations, the receipt
+records a failure. The CLI must succeed and return a nonempty JSON list of
+nonempty records. A success receipt preserves those records and the observed
+CLI digest. It grants no publication permission. These checks depend on a
+trusted runner and do not establish continuous control of either file.
+
 ## Alpha release provenance
 
 The owner can select `alpha-provenance` in the existing
