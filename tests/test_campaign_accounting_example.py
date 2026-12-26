@@ -101,6 +101,25 @@ class CampaignAccountingExampleTests(unittest.TestCase):
             self.assertEqual(source["selectedResult"]["sourceConclusion"], "mixed")
             self.assertEqual(source["selectedResult"]["primary"], "failed")
 
+    def _assert_construction_readback(self, readout, source, coverage):
+        self.assertTrue(readout["sourceAccountedFor"])
+        self.assertFalse(readout["sourceReportedObservedAsPlanned"])
+        targets = {row["id"]: row for row in readout["obligations"] if row["id"] != "calibration"}
+        self.assertEqual({name: row["status"] for name, row in targets.items()},
+                         {"step": "observed", "origin": "observed", "withheld": "omitted"})
+        self.assertEqual(targets["origin"]["finding"], "Synthetic origin check failed at f(0) = 1.")
+        self.assertEqual(readout["interpretation"], coverage["interpretation"])
+        change, = readout["amendments"]
+        expected_pin = sha256(canonical(coverage["amendments"][0]))
+        self.assertEqual((change["timing"], change["sha256"]), ("post-observation", expected_pin))
+        revised, = readout["amendedObligations"][0]["obligations"]
+        self.assertEqual((revised["role"], revised["status"]), ("secondary", "pending"))
+        census = readout["campaign"]
+        self.assertEqual(census["inventoryAuthority"], "source-declared")
+        self.assertEqual(census["campaignDenominator"], len(source["inventory"]))
+        self.assertEqual((census["recordedReplicates"], census["recordedRetries"]), (2, 2))
+        return targets["origin"]
+
     def test_post_outcome_construction_revision_preserves_the_failed_property(self):
         protocol = {
             "scope": "Synthetic construction fixture. No proof or experiment was run.",
@@ -155,29 +174,15 @@ class CampaignAccountingExampleTests(unittest.TestCase):
             self.assertEqual(verify_bytes(data, expected_sha256=pin)["scope"], "package-integrity-only")
             readout = inspect_coverage(data, expected_sha256=pin)
             self.assertEqual(readout, report["coverage"])
-            self.assertTrue(readout["sourceAccountedFor"])
-            self.assertFalse(readout["sourceReportedObservedAsPlanned"])
-            targets = {row["id"]: row for row in readout["obligations"] if row["id"] in protocol["targets"]}
-            self.assertEqual({name: row["status"] for name, row in targets.items()},
-                             {"step": "observed", "origin": "observed", "withheld": "omitted"})
-            self.assertEqual(targets["origin"]["finding"], origin["finding"])
-            self.assertEqual(readout["interpretation"], coverage["interpretation"])
-            change, = readout["amendments"]
-            self.assertEqual((change["timing"], change["sha256"]), ("post-observation", sha256(canonical(revision))))
-            revised, = readout["amendedObligations"][0]["obligations"]
-            self.assertEqual((revised["role"], revised["status"]), ("secondary", "pending"))
-            census = readout["campaign"]
-            self.assertEqual(census["inventoryAuthority"], "source-declared")
-            self.assertEqual(census["campaignDenominator"], len(source["inventory"]))
-            self.assertEqual((census["recordedReplicates"], census["recordedRetries"]), (2, 2))
+            failed = self._assert_construction_readback(readout, source, coverage)
             with zipfile.ZipFile(final) as archive:
                 parent = archive.read(f"evidence/finalization/{report['parentPackageSha256']}/parent-attempt-package.zip")
             _, receipt, _ = _read_parent_attempt(parent, selected)
             self.assertEqual(receipt["status"], "succeeded")
             with zipfile.ZipFile(io.BytesIO(parent)) as archived:
-                output = archived.read(targets["origin"]["outputPath"])
+                output = archived.read(failed["outputPath"])
                 plan = archived.read(receipt["planPackageArchive"]["@id"])
-            self.assertEqual(sha256(output), targets["origin"]["outputSha256"])
+            self.assertEqual(sha256(output), failed["outputSha256"])
             self.assertEqual(json.loads(output), result)
             self.assertEqual(sha256(plan), coverage["planSha256"])
             with zipfile.ZipFile(io.BytesIO(plan)) as frozen:
