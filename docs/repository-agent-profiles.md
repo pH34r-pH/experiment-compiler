@@ -29,6 +29,15 @@ Package verification reports `acceptance: not-evaluated` and `trainingEligibilit
 
 ## Semantic trajectory readback
 
+When a package also carries `repository-evidence`, the retained worker
+attempt and contract IDs must match the evaluator packet's `attempt_id`
+and `contract_id`. The evaluator can use a separate `packet_id`. The
+private package report binds both IDs in `evidenceAttemptFingerprint`
+using the existing projection fingerprint. This keeps free text out of
+the report. Rebuilding the package with a new checksum cannot make an
+unrelated attempt match. Task-only and candidate-only records have no
+evaluator identity to compare. A match establishes consistency only.
+
 A `private-evaluator` package with a typed `repository-task` record can add a `semantic-trajectory` reference. Set `qualification` to `readback-required`, `source` to repository `pH34r-pH/long-haul` at `64c81d31fc8193cd2ff9e96a8df1751f86f8a21c`, and `reference` to `artifact:semantic-trace-v1/<result-fingerprint>`. The result fingerprint includes its `sha256:` prefix. Set the reference's `digest` to the exact trace digest from the canonical `HarnessResult`. The result fingerprint distinguishes attempts that have the same empty trace. The package keeps the typed task and reference. The authorized evidence store keeps the original result JSON and JSONL bytes. [Long-Haul trace verifier](https://github.com/pH34r-pH/long-haul/pull/310)
 
 Prepare the verifier in a trusted environment with `python -m pip install '.[trajectory]'`. Keep the package SHA-256 and result fingerprint from independent review. Supply those pins and a caller-owned combined byte budget to read back the evidence offline.

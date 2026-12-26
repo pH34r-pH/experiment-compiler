@@ -93,7 +93,7 @@ def retained_trajectory(task, terminal, *, repository_id=None, candidate=None):
     return state.finish(events, cleanup, candidate), semantic_trace_bytes(events)
 
 
-def projected_trajectory(task):
+def projected_trajectory(task, *, candidate=None):
     """Produce synthetic wire events through the pinned upstream projector."""
     from datetime import timedelta
 
@@ -110,7 +110,8 @@ def projected_trajectory(task):
     now = datetime(2026, 11, 27, tzinfo=timezone.utc)
     contract = WorkContract(
         contract_id="contract", mission_id="mission", objective="synthetic fixture",
-        allowed_paths=["fixture"], capabilities=["read"], budget={"wall_seconds": 30},
+        allowed_paths=["fixture"], capabilities=["read"] if candidate is None else ["read", "edit"],
+        budget={"wall_seconds": 30},
         repository_work=task, success_predicates=[{
             "predicate_id": "tests", "kind": "test", "description": "external fixture",
             "command": ["trusted-check"],
@@ -145,8 +146,14 @@ def projected_trajectory(task):
          "args": {"path": "fixture/code.py"}},
         {"type": "tool_execution_end", "toolCallId": "one", "toolName": "read", "isError": False,
          "result": {"content": [{"type": "text", "text": "SYNTHETIC_PRIVATE_CANARY"}]}},
-        {"type": "agent_settled", "aborted": False},
     )
+    if candidate is not None:
+        records += (
+            {"type": "tool_execution_start", "toolCallId": "two", "toolName": "edit",
+             "args": {"path": "fixture/code.py", "edits": [{"oldText": "a - b", "newText": "a + b"}]}},
+            {"type": "tool_execution_end", "toolCallId": "two", "toolName": "edit", "isError": False, "result": {}},
+        )
+    records += ({"type": "agent_settled", "aborted": False},)
     harness = FixtureCodingHarness(normalizer, records)
     harness.start(attempt)
     for index in range(len(records)):
@@ -155,4 +162,4 @@ def projected_trajectory(task):
         attempt_id=attempt.attempt_id, session_id=attempt.session_id, boundary="fixture",
         process_tree_stopped=True, evidence=digest_reference("cleanup"),
     )
-    return harness.finish(cleanup), semantic_trace_bytes(harness.projector.events)
+    return harness.finish(cleanup, candidate), semantic_trace_bytes(harness.projector.events)
