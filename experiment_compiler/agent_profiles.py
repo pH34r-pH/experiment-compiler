@@ -147,6 +147,11 @@ def _references(references, audience):
             corpus_digests.add(reference["digest"])
 
 
+def evidence_attempt_fingerprint(attempt_id: str, contract_id: str) -> str:
+    """Keep free-text evaluator identifiers out of the package report."""
+    return projection_fingerprint({"attempt_id": attempt_id, "contract_id": contract_id})
+
+
 def _trajectory_binding(documents, references):
     from .trajectory import BOUND_QUALIFICATION, is_bound_trajectory
 
@@ -156,13 +161,20 @@ def _trajectory_binding(documents, references):
     task = documents.get("repository-task")
     if task is None:
         raise PackageError("Bound trajectory references require a repository-task record")
-    candidate = documents.get("repository-candidate") or documents.get("repository-evidence", {}).get("candidate")
-    return {"trajectoryBinding": {
+    packet = documents.get("repository-evidence")
+    candidate = packet["candidate"] if packet is not None else documents.get("repository-candidate")
+    binding = {
         "repositoryId": task["source"]["repository_id"],
         "taskFingerprint": projection_fingerprint(task),
         "contextManifest": task["context_manifest"],
         "candidateFingerprint": projection_fingerprint(candidate) if candidate is not None else None,
-    }}
+    }
+    if packet is not None:
+        evidence = packet["evidence"]
+        binding["evidenceAttemptFingerprint"] = evidence_attempt_fingerprint(
+            evidence["attempt_id"], evidence["contract_id"],
+        )
+    return {"trajectoryBinding": binding}
 
 
 def validate_agent_profiles(manifest, parsed_members):
