@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 
 from experiment_compiler.campaign_census import attempt_member
-from experiment_compiler.core import canonical, sha256, verify_bytes
+from experiment_compiler.core import PackageError, canonical, sha256, verify_bytes
 from experiment_compiler.coverage import inspect_coverage
 from experiment_compiler.revision import _read_parent_attempt
 import test_protocol_coverage
@@ -100,6 +100,95 @@ class CampaignAccountingExampleTests(unittest.TestCase):
                 self.assertEqual(sha256(inventory_text.encode()), inventory_digest)
             self.assertEqual(source["selectedResult"]["sourceConclusion"], "mixed")
             self.assertEqual(source["selectedResult"]["primary"], "failed")
+
+    def test_post_outcome_construction_revision_preserves_the_failed_property(self):
+        protocol = {
+            "scope": "Synthetic construction fixture. No proof or experiment was run.",
+            "candidate": "offset-v1: f(x) = x + 1",
+            "evaluator": "finite-table-v1: exact integer comparison at 0 and 1",
+            "targets": {"step": "f(1) - f(0) = 1", "origin": "f(0) = 0", "withheld": "f(-1) = 0"},
+            "unexecutedProposal": "identity-v1: f(x) = x",
+        }
+        result = {"candidateSha256": sha256(protocol["candidate"].encode()),
+                  "evaluatorSha256": sha256(protocol["evaluator"].encode()),
+                  "syntheticOutcomes": {"step": "passed", "origin": "failed"}}
+        source = json.loads((ROOT / "tests/fixtures/campaign_accounting/source.json").read_bytes())
+        helper = test_protocol_coverage.ProtocolCoverageTests()
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            attempt, selected, coverage, excluded = helper.campaign_fixture(
+                directory, protocol_content=canonical(protocol).decode(), result_content=canonical(result).decode(),
+                obligation_ids=[("step", "primary"), ("origin", "primary"), ("withheld", "control")])
+            ids = self.reconcile_source_inventory(source, coverage, attempt, selected, excluded, directory)
+            step, origin, _, calibration = coverage["resolutions"]
+            step["finding"] = "Synthetic step check passed."
+            origin["finding"] = "Synthetic origin check failed at f(0) = 1."
+            coverage["resolutions"] = [step, origin, {
+                "id": "withheld", "status": "omitted", "reason": "Negative inputs were unsupported.",
+            }, calibration]
+            revision = {
+                "id": "relax-origin", "predecessorSha256": coverage["frozen"]["sha256"],
+                "recordedAt": coverage["campaign"]["inventory"]["cutoff"],
+                "reason": "Consider a relaxed tolerance after observing the failure.",
+                "observedOutputs": [{key: origin[key] for key in ("attemptId", "outputPath", "outputSha256")}],
+                "changes": [{"id": "origin", "action": "revise", "role": "secondary",
+                             "applicability": "Exploratory only, allow abs(f(0)) <= 1."}],
+            }
+            coverage.update(
+                schema="compiled-experiment-coverage/v3", amendments=[revision],
+                amendedResolutions=[{"amendmentId": revision["id"], "resolution": {
+                    "id": "origin", "status": "pending", "reason": "Needs independent review and a new check.",
+                }}],
+                interpretation={
+                    "comparator": "Frozen exact integer properties", "unitOfAnalysis": "Construction target",
+                    "uncertaintyMethod": "No inference from synthetic point checks.",
+                    "limits": ["Mixed and incomplete. Review the changed threshold before using it."],
+                    "endpoints": [{"obligationId": "origin", "amendmentId": None, "role": "primary"},
+                                  {"obligationId": "origin", "amendmentId": revision["id"], "role": "secondary"}],
+                    "supersedes": None,
+                },
+            )
+            report, final, _ = helper.finalize(directory, attempt, selected, coverage, "synthetic-construction",
+                                                decision_summary=coverage["interpretation"]["limits"][0])
+            data = final.read_bytes()
+            pin = report["packageSha256"]
+            self.assertEqual(verify_bytes(data, expected_sha256=pin)["scope"], "package-integrity-only")
+            readout = inspect_coverage(data, expected_sha256=pin)
+            self.assertEqual(readout, report["coverage"])
+            self.assertTrue(readout["sourceAccountedFor"])
+            self.assertFalse(readout["sourceReportedObservedAsPlanned"])
+            targets = {row["id"]: row for row in readout["obligations"] if row["id"] in protocol["targets"]}
+            self.assertEqual({name: row["status"] for name, row in targets.items()},
+                             {"step": "observed", "origin": "observed", "withheld": "omitted"})
+            self.assertEqual(targets["origin"]["finding"], origin["finding"])
+            self.assertEqual(readout["interpretation"], coverage["interpretation"])
+            change, = readout["amendments"]
+            self.assertEqual((change["timing"], change["sha256"]), ("post-observation", sha256(canonical(revision))))
+            revised, = readout["amendedObligations"][0]["obligations"]
+            self.assertEqual((revised["role"], revised["status"]), ("secondary", "pending"))
+            census = readout["campaign"]
+            self.assertEqual(census["inventoryAuthority"], "source-declared")
+            self.assertEqual(census["campaignDenominator"], len(source["inventory"]))
+            self.assertEqual((census["recordedReplicates"], census["recordedRetries"]), (2, 2))
+            with zipfile.ZipFile(final) as archive:
+                parent = archive.read(f"evidence/finalization/{report['parentPackageSha256']}/parent-attempt-package.zip")
+            _, receipt, _ = _read_parent_attempt(parent, selected)
+            self.assertEqual(receipt["status"], "succeeded")
+            with zipfile.ZipFile(io.BytesIO(parent)) as archived:
+                output = archived.read(targets["origin"]["outputPath"])
+                plan = archived.read(receipt["planPackageArchive"]["@id"])
+            self.assertEqual(sha256(output), targets["origin"]["outputSha256"])
+            self.assertEqual(json.loads(output), result)
+            self.assertEqual(sha256(plan), coverage["planSha256"])
+            with zipfile.ZipFile(io.BytesIO(plan)) as frozen:
+                self.assertEqual(frozen.read("experiment/protocol.md"), canonical(protocol))
+
+            # Both attempts have retained outputs. The calibration cannot own the origin observation.
+            revision["observedOutputs"][0]["attemptId"] = ids["excluded-measurement"]
+            with self.assertRaisesRegex(PackageError, "exact evidence available"):
+                helper.finalize(directory, attempt, selected, coverage, "wrong-origin",
+                                decision_summary="Synthetic invalid substitution.")
+            self.assertFalse((directory / "wrong-origin.zip").exists())
 
 
 if __name__ == "__main__":
