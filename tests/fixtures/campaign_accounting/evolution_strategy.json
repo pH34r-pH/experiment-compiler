@@ -1,0 +1,64 @@
+{
+  "scope": "Synthetic accounting fixture only. No study, model, or data collection was run.",
+  "protocol": {
+    "arms": ["control", "ES"],
+    "optimizationSeeds": [
+      {"arm": "control", "seedId": "control-seed-11"},
+      {"arm": "control", "seedId": "control-seed-29"},
+      {"arm": "ES", "seedId": "es-seed-17"},
+      {"arm": "ES", "seedId": "es-seed-23"}
+    ],
+    "qualityMargin": {"metric": "synthetic-quality", "minimum": 0.8},
+    "regressionMargin": {"metric": "synthetic-regression-increase", "maximum": 0.05},
+    "endpoints": ["quality-endpoint", "confirmation-at-generation-3", "control-baseline"],
+    "confirmationPolicy": "Confirmation evaluates the selected checkpoint in a separate generation-3 attempt. Its failure cannot be replaced by a generation-2 measurement.",
+    "baselinePolicy": "Compare both control seeds. Measured calibration remains excluded from primary analysis.",
+    "selectionPolicy": "At generation 2, select the highest mean synthetic quality only when both frozen margins pass; break ties by candidate ID.",
+    "stoppingPolicy": "Issue through generation 3; stop only at that horizon or on an explicit interruption, never on observed score.",
+    "missingPolicy": "Keep failed, interrupted, and omitted observations explicit; do not impute or remove their issued work from denominators.",
+    "eligibleCheckpoint": {
+      "checkpointId": "checkpoint-es-seed-17-generation-2-candidate-4",
+      "candidateId": "candidate-es-seed-17-generation-2-candidate-4",
+      "arm": "ES",
+      "seedId": "es-seed-17",
+      "generation": 2
+    },
+    "aggregate": {
+      "itemCount": 8,
+      "itemIds": ["eval-00", "eval-01", "eval-02", "eval-03", "eval-04", "eval-05", "eval-06", "eval-07"],
+      "shardSlices": [
+        {"shardId": "shard-0", "start": 0, "stop": 4},
+        {"shardId": "shard-1", "start": 4, "stop": 8}
+      ]
+    }
+  },
+  "campaignAttempts": [
+    {"role": "candidate-root-failed", "seedId": "es-seed-17", "replicateId": "es-seed-17", "candidateId": "candidate-es-seed-17-generation-2-candidate-4", "shardIds": ["shard-0", "shard-1"], "retryOf": null, "status": "failed"},
+    {"role": "selected-measurement", "seedId": "es-seed-17", "replicateId": "es-seed-17", "candidateId": "candidate-es-seed-17-generation-2-candidate-4", "shardIds": ["shard-0", "shard-1"], "retryOf": "candidate-root-failed", "status": "included"},
+    {"role": "measured-excluded", "seedId": "control-seed-11", "replicateId": "control-seed-11", "candidateId": "candidate-control-seed-11-generation-2-candidate-0", "shardIds": ["control-shard-0"], "retryOf": null, "status": "measured-excluded"},
+    {"role": "interrupted", "seedId": "control-seed-29", "replicateId": "control-seed-29", "candidateId": "candidate-control-seed-29-generation-2-candidate-1", "shardIds": ["control-shard-1"], "retryOf": null, "status": "interrupted"},
+    {"role": "failed-other-seed", "seedId": "es-seed-23", "replicateId": "es-seed-23", "candidateId": "candidate-es-seed-23-generation-2-candidate-2", "shardIds": ["es-shard-0"], "retryOf": null, "status": "failed"},
+    {"role": "failed-confirmation", "seedId": "es-seed-17", "replicateId": "es-seed-17-confirmation", "candidateId": "candidate-es-seed-17-generation-2-candidate-4", "shardIds": ["shard-0", "shard-1"], "retryOf": null, "status": "failed"}
+  ],
+  "selectedResult": {
+    "checkpointId": "checkpoint-es-seed-17-generation-2-candidate-4",
+    "candidateId": "candidate-es-seed-17-generation-2-candidate-4",
+    "aggregateInputs": [
+      {"shardId": "shard-0", "items": [
+        {"itemId": "eval-00", "quality": 0.82, "regressionIncrease": 0.01},
+        {"itemId": "eval-01", "quality": 0.84, "regressionIncrease": 0.02},
+        {"itemId": "eval-02", "quality": 0.86, "regressionIncrease": 0.03},
+        {"itemId": "eval-03", "quality": 0.88, "regressionIncrease": 0.04}
+      ]},
+      {"shardId": "shard-1", "items": [
+        {"itemId": "eval-04", "quality": 0.83, "regressionIncrease": 0.02},
+        {"itemId": "eval-05", "quality": 0.85, "regressionIncrease": 0.01},
+        {"itemId": "eval-06", "quality": 0.87, "regressionIncrease": 0.03},
+        {"itemId": "eval-07", "quality": 0.89, "regressionIncrease": 0.02}
+      ]}
+    ],
+    "syntheticAggregate": {"itemCount": 8, "meanQuality": 0.855, "maximumRegressionIncrease": 0.04},
+    "qualityMarginPassed": true,
+    "regressionMarginPassed": true
+  }
+}
