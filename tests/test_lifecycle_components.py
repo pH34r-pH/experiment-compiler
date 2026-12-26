@@ -78,19 +78,46 @@ class LifecycleComponentTests(unittest.TestCase):
 
     def test_finalization_component_binds_one_exact_retained_attempt(self):
         fixture = test_revision.RevisionTests()
-        attempt, _, _, attempt_id = fixture._attempt(self.root)
+        attempt, plan_sha, _, attempt_id = fixture._attempt(self.root)
         from experiment_compiler.core import sha256_file
         output = self.root / "final.zip"
+        receipt = self.root / "final-receipt.json"
         parameters = {"parent-package": str(attempt), "expected-sha256": sha256_file(attempt),
             "attempt-id": attempt_id, "id": "component-final", "title": "Synthetic component fixture",
             "decision": str(ROOT / "examples/pipeline-finalization-fixture/decision.md"),
             "decision-summary": "Synthetic fixture; no scientific claim.",
             "review": str(ROOT / "examples/pipeline-finalization-fixture/review.md"),
-            "review-summary": "Exact synthetic closure only.", "reviewer-name": "Fixture reviewer", "output": str(output)}
+            "review-summary": "Exact synthetic closure only.", "reviewer-name": "Fixture reviewer", "output": str(output),
+            "receipt": str(receipt)}
+        for replacement in ({"expected-sha256": "0" * 64}, {"attempt-id": "wrong-attempt"}):
+            with self.subTest(replacement=replacement):
+                rejected = self.run_component("finalize", {**parameters, **replacement}, check=False)
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertFalse(receipt.exists())
+                self.assertFalse(output.exists())
+        receipt.write_bytes(b"existing receipt\n")
+        rejected = self.run_component("finalize", parameters, check=False)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertEqual(receipt.read_bytes(), b"existing receipt\n")
+        self.assertFalse(output.exists())
+        receipt.unlink()
         result = json.loads(self.run_component("finalize", parameters).stdout)
+        self.assertEqual(json.loads(receipt.read_bytes()), result)
         self.assertEqual(result["selectedAttemptId"], attempt_id)
         self.assertEqual(result["parentPackageSha256"], parameters["expected-sha256"])
+        self.assertEqual(result["parentPlanPackageSha256"], plan_sha)
+        self.assertEqual(result["packageSha256"], sha256_file(output))
+        self.assertEqual(result["decisionSha256"], sha256_file(Path(parameters["decision"])))
+        self.assertEqual(result["reviewRecordSha256"], sha256_file(Path(parameters["review"])))
+        self.assertEqual(result["coverage"], {"status": "unassessed", "campaignAttemptInventory": "unassessed"})
         self.assertTrue(attempt.is_file())
+
+    def test_finalization_component_accepts_receipt_parameter(self):
+        parameters = {"parent-package": "attempt.zip", "expected-sha256": "a" * 64,
+            "attempt-id": "attempt", "id": "final", "title": "Fixture", "decision": "decision.md",
+            "decision-summary": "Decision", "review": "review.md", "review-summary": "Review",
+            "reviewer-name": "Reviewer", "output": "final.zip", "receipt": "receipt.json"}
+        self.assertIn("--receipt=receipt.json", component_command("finalize", parameters))
 
     @REQUIRES_RUNNER
     def test_composite_inputs_are_environment_data_and_publication_gate_is_unchanged(self):
@@ -146,6 +173,7 @@ class LifecycleComponentTests(unittest.TestCase):
         source = self.root / "coverage.json"
         source.write_text(json.dumps(coverage), encoding="utf-8")
         output = self.root / "result-with-amendments.zip"
+        receipt = self.root / "amended-finalization.json"
         parameters = {
             "parent-package": str(attempt), "expected-sha256": sha256_file(attempt),
             "attempt-id": attempt_id, "id": "component-amendments", "title": "Synthetic amendments",
@@ -153,8 +181,10 @@ class LifecycleComponentTests(unittest.TestCase):
             "decision-summary": "Synthetic negative decision.",
             "review": str(ROOT / "examples/pipeline-finalization-fixture/review.md"),
             "review-summary": "Synthetic review.", "reviewer-name": "Fixture reviewer",
-            "output": str(output), "coverage-record": str(source),
+            "output": str(output), "coverage-record": str(source), "receipt": str(receipt),
         }
-        report = json.loads(self.run_component("finalize", parameters).stdout)
+        stdout = self.run_component("finalize", parameters).stdout
+        self.assertEqual(receipt.read_bytes(), stdout)
+        report = json.loads(stdout)
         self.assertEqual(report["coverageRecordSha256"], sha256_file(source))
         self.assertEqual(report["coverage"], inspect_coverage(output.read_bytes(), expected_sha256=sha256_file(output)))
