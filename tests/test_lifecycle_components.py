@@ -63,6 +63,19 @@ class LifecycleComponentTests(unittest.TestCase):
         self.assertNotEqual(rejected.returncode, 0)
         self.assertFalse(list(self.root.glob("*.attempt")))
 
+    def test_execution_explicit_boolean_opt_in_adds_only_admission_flag(self):
+        parameters = {"package": "plan.zip", "output": "attempt.zip", "expected-sha256": "a" * 64,
+            "allow-workflow-execution": True}
+        command = component_command("execute", parameters)
+        flag = "--allow-workflow-execution"
+        self.assertEqual(command[-3:], [flag, "--", "plan.zip"])
+        denied = component_command("execute", {**parameters, "allow-workflow-execution": False})
+        self.assertEqual(command[:-3] + command[-2:], denied)
+        self.assertNotIn(flag, denied)
+        for value in (1, 0, "false", None):
+            with self.subTest(value=value), self.assertRaises(PackageError):
+                component_command("execute", {**parameters, "allow-workflow-execution": value})
+
     def test_finalization_component_binds_one_exact_retained_attempt(self):
         fixture = test_revision.RevisionTests()
         attempt, _, _, attempt_id = fixture._attempt(self.root)
