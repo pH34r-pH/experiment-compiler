@@ -95,19 +95,30 @@ def clean_rebuild(repository, commit, recipe, package, expected_sha256):
         source = root / "source"
         source.mkdir()
         source_receipt = _source_tree(Path(repository), commit, source)
+        recipe_digest = sha256_file(source / recipe)
+        module = source / "experiment_compiler/core.py"
+        compiler_digest = sha256_file(module)
         home = root / "home"
         home.mkdir(mode=0o700)
         result = subprocess.run([sys.executable, "-I", "-c", program, str(source), recipe, str(root / "rebuilt.zip")],
                                 cwd=root, env={"PATH": os.defpath, "HOME": str(home), "LANG": "C.UTF-8"},
                                 capture_output=True, check=True, timeout=120)
         rebuilt = json_value(result.stdout)
-        if rebuilt["packageSha256"] != expected_sha256 or sha256_file(package) != expected_sha256:
+        # Bind the receipt to the archived inputs and completed ZIP independently of child stdout.
+        if (not isinstance(rebuilt, dict) or rebuilt.get("packageSha256") != expected_sha256
+                or sha256_file(root / "rebuilt.zip") != expected_sha256
+                or sha256_file(package) != expected_sha256):
             raise PackageError("Independent clean rebuild differs from the frozen candidate")
+        build = rebuilt.get("build")
+        if sha256_file(module) != compiler_digest:
+            raise PackageError("Clean rebuild changed the archived compiler module")
+        if (not isinstance(build, dict) or build.get("recipeSha256") != recipe_digest
+                or sha256_file(source / recipe) != recipe_digest):
+            raise PackageError("Independent clean rebuild differs from the archived recipe")
         return {"schemaVersion": 1, "scope": "exact-source-clean-rebuild", "status": "verified",
                 "builderSourceCommit": commit, "recipe": recipe,
-                "recipeSha256": rebuilt["build"]["recipeSha256"],
-                "compilerModuleSha256": sha256_file(source / "experiment_compiler/core.py"),
+                "recipeSha256": recipe_digest, "compilerModuleSha256": compiler_digest,
                 "sourceReconstruction": source_receipt,
                 "packageSha256": expected_sha256, "packageSizeBytes": checked["packageSizeBytes"],
-                "environment": rebuilt["build"], "scientificReproduction": "not-run",
+                "environment": build, "scientificReproduction": "not-run",
                 "publicationAuthorized": False}

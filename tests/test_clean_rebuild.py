@@ -142,3 +142,76 @@ class CleanRebuildTests(unittest.TestCase):
         self.assertNotIn("fixture-job-token", rendered)
         self.assertNotIn("/private/verifier", rendered)
         self.assertNotIn(str(self.package), rendered)
+
+
+class CleanRebuildHandoffTests(unittest.TestCase):
+    """Exercise both sides of the clean-rebuild handoff without signing or publishing."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.recipe = ROOT / "examples/issue-164/experiment.json"
+        self.package = self.root / "candidate.zip"
+        self.report = compile_package(self.recipe, self.package)
+        self.digest = self.report["packageSha256"]
+        self.commit = "a" * 40
+
+    def rebuild(self, output, *, change_source=None):
+        def archive(repository, commit, source):
+            for original in (self.recipe, ROOT / "experiment_compiler/core.py"):
+                target = source / original.relative_to(ROOT)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(original, target)
+            return {"method": "synthetic fixture"}
+
+        def build(command, **kwargs):
+            if change_source:
+                archived = Path(command[-3]) / change_source
+                archived.write_bytes(b"changed after extraction")
+            if output is not None:
+                Path(command[-1]).write_bytes(output)
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(self.report).encode())
+
+        with patch("experiment_compiler.clean_rebuild._source_tree", side_effect=archive), \
+                patch("experiment_compiler.clean_rebuild.subprocess.run", side_effect=build):
+            return clean_rebuild(ROOT, self.commit, self.recipe.relative_to(ROOT).as_posix(), self.package, self.digest)
+
+    def test_child_report_requires_the_actual_rebuilt_bytes_and_recipe(self):
+        original = self.package.read_bytes()
+        for output in (None, original[:-1] + bytes([original[-1] ^ 1])):
+            with self.subTest(missing=output is None), self.assertRaises(PackageError):
+                self.rebuild(output)
+        with self.assertRaisesRegex(PackageError, "compiler"):
+            self.rebuild(original, change_source="experiment_compiler/core.py")
+        with self.assertRaisesRegex(PackageError, "recipe"):
+            self.rebuild(original, change_source=self.recipe.relative_to(ROOT))
+        self.report["build"]["recipeSha256"] = "0" * 64
+        with self.assertRaises(PackageError):
+            self.rebuild(original)
+
+    def test_publication_requires_the_matching_clean_rebuild_receipt(self):
+        with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
+            import verify_publication_attestations as publication
+
+        receipt = self.rebuild(self.package.read_bytes())
+        path = self.root / (self.digest + ".clean-rebuild.json")
+        candidate = (self.recipe, self.package, self.digest)
+        args = ["verify", "--site", str(self.root), "--source-commit", self.commit, "--output", str(self.root)]
+        with patch.object(sys, "argv", args), patch.dict(os.environ, {"GITHUB_REPOSITORY": "fixture/compiler"}, clear=True), \
+                patch.object(publication, "publication_candidates", return_value=[candidate]), \
+                patch.object(publication.subprocess, "run") as verify:
+            for change in ({"schemaVersion": True}, {"scope": "other"}, {"status": "failed"},
+                           {"builderSourceCommit": "b" * 40}, {"recipe": "examples/other/experiment.json"},
+                           {"recipeSha256": "0" * 64}, {"compilerModuleSha256": "0" * 64},
+                           {"packageSha256": "0" * 64}, {"packageSizeBytes": 0},
+                           {"scientificReproduction": "verified"}, {"publicationAuthorized": True},
+                           {"environment": None}, {"environment": {**receipt["environment"], "recipeSha256": "0" * 64}}):
+                with self.subTest(change=change):
+                    path.write_text(json.dumps({**receipt, **change}))
+                    with self.assertRaises(PackageError):
+                        publication.main()
+            verify.assert_not_called()
+            path.write_text(json.dumps(receipt))
+            self.assertEqual(publication.main(), 0)
+            verify.assert_called_once()
