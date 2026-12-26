@@ -74,6 +74,7 @@ PY
     revision_attempt="$RUNNER_TEMP/runner-output/linear-regression-plan-v2/attempt.zip"
     revision_attempt_source="$RUNNER_TEMP/runner-output/linear-regression-plan-v2/attempt.source"
     final_package="$RUNNER_TEMP/runner-output/linear-regression-final-v1/final.zip"
+    final_receipt="$RUNNER_TEMP/runner-output/linear-regression-final-v1/finalization.json"
     final_package_source="$RUNNER_TEMP/runner-output/linear-regression-final-v1/final.source"
     final_catalog="$RUNNER_TEMP/runner-output/linear-regression-final-v1/catalog.json"
     mkdir -p "$(dirname "$revision_package")"
@@ -112,8 +113,9 @@ PY
 )"
     SECOND_ATTEMPT_SHA256="$(sha256sum "$revision_attempt" | cut -d ' ' -f 1)"
     COMPONENT_PARAMETERS="$(jq -nc --arg parent "$revision_attempt" --arg digest "$SECOND_ATTEMPT_SHA256" \
-      --arg attempt "$SECOND_ATTEMPT_ID" --arg output "$final_package" \
+      --arg attempt "$SECOND_ATTEMPT_ID" --arg output "$final_package" --arg receipt "$final_receipt" \
       '{"parent-package":$parent,"expected-sha256":$digest,"attempt-id":$attempt,"output":$output,
+        "receipt":$receipt,
         "id":"linear-regression-final-v1","title":"Final pipeline validation fixture",
         "decision":"examples/pipeline-finalization-fixture/decision.md",
         "decision-summary":"Operational validation succeeded; the synthetic fixture supports no scientific conclusion.",
@@ -125,11 +127,16 @@ PY
       --recipe "$final_package_source/experiment.json"
     python scripts/validate_current_ro_profiles.py "$final_package_source"
     python -m experiment_compiler catalog "$final_package_source" --output "$final_catalog"
-    PACKAGE_PATH="$final_package" CATALOG_PATH="$final_catalog" \
+    PACKAGE_PATH="$final_package" CATALOG_PATH="$final_catalog" FINAL_RECEIPT="$final_receipt" \
     SECOND_ATTEMPT_PATH="$revision_attempt" FIRST_ATTEMPT_PATH="$output_dir/result.zip" python - <<'PY'
 import json, os, zipfile
 from hashlib import sha256
 from pathlib import Path
+report = json.loads(Path(os.environ["FINAL_RECEIPT"]).read_bytes())
+assert report["packageSha256"] == sha256(Path(os.environ["PACKAGE_PATH"]).read_bytes()).hexdigest()
+assert report["parentPackageSha256"] == sha256(Path(os.environ["SECOND_ATTEMPT_PATH"]).read_bytes()).hexdigest()
+assert report["coverage"]["status"] == "unassessed"
+assert report["scientificReproduction"] == "not-run"
 with zipfile.ZipFile(Path(os.environ["PACKAGE_PATH"])) as archive:
     crate = json.loads(archive.read("ro-crate-metadata.json"))
     entities = {node["@id"]: node for node in crate["@graph"]}
@@ -142,10 +149,15 @@ with zipfile.ZipFile(Path(os.environ["PACKAGE_PATH"])) as archive:
     assert review["itemReviewed"]["@id"] == parent["@id"]
     assert decision["about"]["@id"].startswith("#attempt-")
     assert sha256(archive.read(parent["@id"])).hexdigest() == parent["sha256"]
+    assert report["parentPackageSha256"] == parent["sha256"]
+    assert report["decisionSha256"] == sha256(archive.read(decision["@id"])).hexdigest()
+    assert report["reviewRecordSha256"] == sha256(archive.read(review["@id"])).hexdigest()
     final_interpretation = decision["abstract"]
 with zipfile.ZipFile(Path(os.environ["SECOND_ATTEMPT_PATH"])) as archive:
     second_receipt_name = next(name for name in archive.namelist() if name.endswith("/runner-receipt.json"))
     second_receipt = json.loads(archive.read(second_receipt_name))
+    assert report["selectedAttemptId"] == second_receipt["attemptId"]
+    assert report["parentPlanPackageSha256"] == second_receipt["planPackageSha256"]
 with zipfile.ZipFile(Path(os.environ["FIRST_ATTEMPT_PATH"])) as archive:
     old_receipt_name = next(name for name in archive.namelist() if name.endswith("/runner-receipt.json"))
     old_receipt = json.loads(archive.read(old_receipt_name))
@@ -157,6 +169,7 @@ assert experiment["scientificInterpretation"][0]["summary"] == final_interpretat
 assert old_receipt["attemptId"] != second_receipt["attemptId"]
 print(json.dumps({"firstAttemptId": old_receipt["attemptId"],
                   "secondAttemptId": second_receipt["attemptId"],
+                  "finalizationReceiptSha256": sha256(Path(os.environ["FINAL_RECEIPT"]).read_bytes()).hexdigest(),
                   "finalStatus": experiment["lifecycle"]["creativeWorkStatus"],
                   "interpretation": final_interpretation}, indent=2))
 PY
