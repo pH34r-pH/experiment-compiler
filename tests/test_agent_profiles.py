@@ -83,6 +83,125 @@ class RepositoryAgentProfileTests(unittest.TestCase):
         self.assertEqual(verified["repositoryAgent"]["acceptance"], "not-evaluated")
         self.assertEqual(verified["repositoryAgent"]["trainingEligibility"], "not-granted")
 
+    def test_composed_evaluator_identity_is_bound(self):
+        records = composed_records(self.packet)
+        report, archive = self.package(records, audience="private-evaluator")
+        verify_package(archive, expected_sha256=report["packageSha256"])
+        archive.unlink()
+        mutations = (
+            ("repository-evidence", ("evidence", "evaluator", "evaluator_id"), "another-evaluator"),
+            ("repository-evidence", ("evidence", "evaluator", "version"), "another-version"),
+            ("repository-evidence", ("evidence", "evaluator", "runtime"), "sha256:" + "0" * 64),
+            ("repository-evidence", ("evaluator_environment", "digest"), "sha256:" + "0" * 64),
+            ("repository-evidence", ("sandbox_implementation", "digest"), "sha256:" + "0" * 64),
+            ("repository-evidence", ("task", "digest"), "sha256:" + "0" * 64),
+            ("repository-evaluator-public", ("evaluator_id",), "another-evaluator"),
+            ("repository-evaluator-public", ("requirements", 0, "description"), "different requirement"),
+        )
+        for kind, path, value in mutations:
+            with self.subTest(kind=kind, path=path):
+                changed = json.loads(json.dumps(records))
+                node = changed[kind]
+                for key in path[:-1]:
+                    node = node[key]
+                node[path[-1]] = value
+                with patch("experiment_compiler.agent_disclosure.validate_bindings"):
+                    report, archive = self.package(changed, audience="private-evaluator")
+                with self.assertRaisesRegex(PackageError, "evaluator (identity|projection)"):
+                    verify_package(archive, expected_sha256=report["packageSha256"])
+                archive.unlink()
+
+        public_only = {key: value for key, value in records.items()
+                       if key in ("repository-evaluator-public", "repository-evidence")}
+        _, archive = self.package(public_only, audience="private-evaluator")
+        archive.unlink()
+        public_only["repository-evidence"]["evidence"]["evaluator"]["version"] = "different"
+        with self.assertRaisesRegex(PackageError, "evaluator identity"):
+            self.package(public_only, audience="private-evaluator")
+
+    def test_retained_sandbox_facts_match_the_execution_receipt_and_environment(self):
+        for mismatch in ("reference", "digest", "environment"):
+            with self.subTest(mismatch=mismatch):
+                packet = copy.deepcopy(self.packet)
+                check = next(item for item in packet["checks"] if item["sandbox_execution"] is not None)
+                if mismatch == "environment":
+                    check["sandbox_execution"]["environment_fingerprint"] = "sha256:" + "0" * 64
+                    check["sandbox_receipt"]["digest"] = projection_fingerprint(check["sandbox_execution"])
+                else:
+                    check["sandbox_receipt"][mismatch] = ("urn:other" if mismatch == "reference"
+                                                          else "sha256:" + "0" * 64)
+                with self.assertRaisesRegex(PackageError, "sandbox"):
+                    self.package({"repository-evidence": packet}, audience="private-evaluator")
+
+    def test_normalized_exports_require_explicit_defaults_before_binding(self):
+        for path in (("checks", 2, "sandbox_execution"), ("checks", 0, "sandbox_execution", "startup_verified"),
+                     ("evidence", "checks"), ("evidence", "verified"), ("evidence", "unresolved")):
+            with self.subTest(path=path):
+                packet = copy.deepcopy(self.packet)
+                node = packet
+                for key in path[:-1]:
+                    node = node[key]
+                del node[path[-1]]
+                with self.assertRaisesRegex(PackageError, "pinned schema"):
+                    self.package({"repository-evidence": packet}, audience="private-evaluator")
+
+    def _reject_repinned_records(self, records, reason):
+        with patch("experiment_compiler.agent_disclosure.validate_bindings"):
+            report, archive = self.package(records, audience="private-evaluator")
+        data = archive.read_bytes()
+        archive.unlink()
+        with self.assertRaisesRegex(PackageError, reason):
+            verify_bytes(data, expected_sha256=report["packageSha256"])
+
+    def test_valid_packet_cannot_add_an_observation_to_the_declared_profile(self):
+        for kind in ("repository-evaluator-public", "repository-evaluator-sealed"):
+            with self.subTest(kind=kind):
+                records = composed_records(self.packet)
+                packet = records["repository-evidence"]
+                for view in (packet, packet["evidence"]):
+                    view["checks"].append(dict(view["checks"][-1], predicate_id="undeclared"))
+                packet["evidence"]["verified"].append("undeclared")
+                self._reject_repinned_records({kind: records[kind], "repository-evidence": packet}, "profile observations")
+
+    def test_observation_cannot_contradict_the_retained_sandbox(self):
+        for changes in ({"stdout_digest": "sha256:" + "1" * 64}, {"stderr_digest": None}, {"exit_code": 7},
+                        {"outcome": "timeout", "state": "UNKNOWN"}, {"sandbox_execution": None, "sandbox_receipt": None}):
+            with self.subTest(fields=list(changes)):
+                packet = copy.deepcopy(self.packet)
+                packet["checks"][0].update(changes)
+                if "outcome" in changes:
+                    packet.update(validity="invalid", invalid_reasons=["public:timeout"])
+                    packet["evidence"]["verified"].remove("public")
+                    packet["evidence"]["unresolved"] = ["public"]
+                    packet["evidence"]["checks"][0].update(state="UNKNOWN", detail="repository check timeout")
+                self._reject_repinned_records({"repository-evidence": packet}, "sandbox")
+
+    def test_synthetic_or_non_command_evidence_cannot_claim_a_live_sandbox(self):
+        packet = copy.deepcopy(self.packet)
+        command = packet["checks"][0]
+        command["sandbox_execution"]["provenance"] = "synthetic-fixture"
+        command["sandbox_receipt"]["digest"] = projection_fingerprint(command["sandbox_execution"])
+        self._reject_repinned_records({"repository-evidence": packet}, "sandbox provenance")
+        packet = copy.deepcopy(self.packet)
+        packet["checks"][2]["sandbox_receipt"] = command["sandbox_receipt"]
+        self._reject_repinned_records({"repository-evidence": packet}, "sandbox fields")
+
+    def test_private_packet_must_not_collapse_duplicate_or_contradictory_predicates(self):
+        for changed in ("checks", "summary", "state", "verified", "unresolved"):
+            with self.subTest(changed=changed):
+                packet = copy.deepcopy(self.packet)
+                summary = packet["evidence"]
+                if changed == "checks":
+                    packet["checks"].append(copy.deepcopy(packet["checks"][0]))
+                elif changed == "summary":
+                    summary["checks"].append(copy.deepcopy(summary["checks"][0]))
+                elif changed == "state":
+                    summary["checks"][0]["state"] = "UNKNOWN"
+                else:
+                    summary[changed] = ["unrelated"]
+                with self.assertRaisesRegex(PackageError, "observations"):
+                    self.package({"repository-evidence": packet}, audience="private-evaluator")
+
     def test_private_evaluator_is_ineligible_before_native_verification(self):
         report, package = self.package(audience="private-evaluator")
         output = self.root / "attestation.json"
@@ -126,6 +245,8 @@ class RepositoryAgentProfileTests(unittest.TestCase):
                 if state == "UNKNOWN":
                     packet["evidence"]["unresolved"] = ["public"]
                     packet.update(validity="invalid", invalid_reasons=["public:timeout"])
+                    packet["checks"][0].update(sandbox_receipt=None, sandbox_execution=None,
+                                               stdout_digest=None, stderr_digest=None, exit_code=None)
                 report, output = self.package({"repository-evidence": packet}, audience="private-evaluator")
                 self.assertEqual(report["repositoryAgent"]["acceptance"], "not-evaluated")
                 output.unlink()

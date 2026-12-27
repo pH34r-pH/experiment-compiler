@@ -45,12 +45,6 @@ def _public_packet(packet):
 
 
 def _public_outcomes(packet, checks):
-    outcomes = {"pass": "PASS", "fail": "FAIL"}
-    for item in checks.values():
-        _require(item["state"] == outcomes.get(item["outcome"], "UNKNOWN"), "Outcome contradicts predicate state")
-        for key in ("check_fingerprint", "stdout_digest", "stderr_digest"):
-            _require(item.get(key) is None or re.fullmatch(r"sha256:[0-9a-f]{64}", item[key]),
-                     "Raw trace payload is not a content fingerprint")
     known_reasons = {"candidate scope violation", "evaluator exceeded work-contract wall budget"}
     for item in checks.values():
         reason = item["predicate_id"] + ":" + item["outcome"]
@@ -103,6 +97,96 @@ def _matching(actual, expected, label):
     _require(actual == expected, "Stale or mismatched repository evidence " + label)
 
 
+def _check_outcome(item):
+    outcomes = {"pass": "PASS", "fail": "FAIL"}
+    _require(item["state"] == outcomes.get(item["outcome"], "UNKNOWN"), "Outcome contradicts predicate state")
+    for key in ("check_fingerprint", "stdout_digest", "stderr_digest"):
+        _require(item[key] is None or re.fullmatch(r"sha256:[0-9a-f]{64}", item[key]),
+                 "Raw trace payload is not a content fingerprint")
+
+
+def _sandbox_bindings(packet):
+    from .agent_profiles import projection_fingerprint
+
+    for check in packet["checks"]:
+        _check_outcome(check)
+        execution = check["sandbox_execution"]
+        command = check["classification"] in {"PUBLIC", "SEALED"}
+        completed = check["outcome"] in {"pass", "fail"}
+        if not command:
+            _require(all(check[key] is None for key in ("sandbox_execution", "sandbox_receipt", "stdout_digest",
+                                                        "stderr_digest", "exit_code")), "Unexpected sandbox fields")
+        if execution is None:
+            _require(not (command and completed), "Completed command lacks sandbox execution")
+            continue
+        _matching(check["sandbox_receipt"], {
+            "reference": "urn:long-haul:sandbox:" + execution["container_id"],
+            "digest": projection_fingerprint(execution),
+        }, "sandbox receipt")
+        _matching(execution["environment_fingerprint"], packet["evaluator_environment"]["digest"],
+                  "sandbox environment")
+        for field in ("stdout_digest", "stderr_digest", "exit_code"):
+            _matching(check[field], execution[field], "sandbox " + field)
+        _matching(execution["outcome"], "completed" if completed else check["outcome"], "sandbox outcome")
+        if packet["sandbox_implementation"]["reference"] == "urn:long-haul:docker-gvisor-v1":
+            _matching(execution["provenance"], "runtime-observation", "sandbox provenance")
+
+
+def _evaluator_bindings(public, sealed, packet):
+    from .agent_profiles import projection_fingerprint
+
+    if sealed is not None and public is not None:
+        projection = {key: sealed[key] for key in ("profile", "evaluator_id", "evaluator_version", "task")}
+        projection["requirements"] = [check["requirement"] for check in sealed["checks"]]
+        projection["public_checks"] = [check for check in sealed["checks"]
+                                       if check["requirement"]["classification"] == "PUBLIC"]
+        _matching(public, projection, "public evaluator projection")
+    if packet is None:
+        return
+    if sealed is not None:
+        environment = projection_fingerprint(sealed["environment"])
+        evaluator = packet["evidence"]["evaluator"]
+        _matching((evaluator["evaluator_id"], evaluator["version"], evaluator["runtime"],
+                   packet["evaluator_environment"]["digest"], packet["sandbox_implementation"], packet["task"]),
+                  (sealed["evaluator_id"], sealed["evaluator_version"], environment,
+                   environment, sealed["sandbox"], sealed["task"]), "evaluator identity")
+    elif public is not None:
+        evaluator = packet["evidence"]["evaluator"]
+        _matching((evaluator["evaluator_id"], evaluator["version"], packet["task"]),
+                  (public["evaluator_id"], public["evaluator_version"], public["task"]), "evaluator identity")
+
+
+def _observation_bindings(packet, sealed, public):
+    evidence = packet["evidence"]
+    observed = {item["predicate_id"]: item for item in packet["checks"]}
+    states = {key: item["state"] for key, item in observed.items()}
+    summary = {item["predicate_id"]: item["state"] for item in evidence["checks"]}
+    _matching((len(packet["checks"]), len(evidence["checks"]), summary),
+              (len(states), len(states), states), "predicate observations")
+    for field, state in (("verified", "PASS"), ("unresolved", "UNKNOWN")):
+        _matching(set(evidence[field]), {key for key, value in states.items() if value == state},
+                  "observations and " + field)
+    if sealed is not None or public is not None:
+        _profile_observations(observed, sealed, public, packet["validity"])
+
+
+def _profile_observations(observed, sealed, public, validity):
+    from .agent_profiles import projection_fingerprint
+
+    checks = sealed["checks"] if sealed is not None else public["public_checks"]
+    if validity == "valid":
+        requirements = [check["requirement"] for check in checks] if sealed is not None else public["requirements"]
+        declared = {item["predicate_id"]: item["classification"] for item in requirements}
+        _matching((len(requirements), declared),
+                  (len(observed), {key: item["classification"] for key, item in observed.items()}),
+                  "profile observations")
+    for check in checks:
+        actual = observed.get(check["requirement"]["predicate_id"])
+        _require(actual is not None, "Evaluator check lacks a retained observation")
+        _matching((actual["check_fingerprint"], actual["classification"]),
+                  (projection_fingerprint(check), check["requirement"]["classification"]), "check identity")
+
+
 def validate_bindings(documents):
     from .agent_profiles import projection_fingerprint
     task = documents.get("repository-task")
@@ -111,6 +195,7 @@ def validate_bindings(documents):
     sealed = documents.get("repository-evaluator-sealed")
     candidate = documents.get("repository-candidate")
     packet = documents.get("repository-evidence")
+    _evaluator_bindings(public, sealed, packet)
     if task is not None:
         for document, field in ((context, "context_manifest"), (public, "public_evaluation"), (sealed, "sealed_evaluator")):
             if document is not None:
@@ -120,6 +205,7 @@ def validate_bindings(documents):
             _matching((task["source"], task["task"], task["environment"]),
                       (context["source"], context["selection"]["task"], context["selection"]["environment"]), "context binding")
     if packet is not None:
+        _sandbox_bindings(packet)
         _matching(packet["evidence"]["candidate"]["fingerprint"], projection_fingerprint(packet["candidate"]), "candidate fingerprint")
         _matching(packet["evidence"]["candidate"]["reference"], "git:" + packet["candidate"]["source"]["commit"], "candidate commit")
         _matching(packet["contract_fingerprint"], packet["candidate"]["contract_fingerprint"], "contract")
@@ -132,9 +218,4 @@ def validate_bindings(documents):
         for document, field in ((sealed, "evaluator_profile"), (context, "context_manifest")):
             if document is not None:
                 _matching(packet[field]["digest"], projection_fingerprint(document), field)
-        observed = {item["predicate_id"]: item for item in packet["checks"]}
-        for check in (sealed["checks"] if sealed is not None else public["public_checks"] if public is not None else []):
-            actual = observed.get(check["requirement"]["predicate_id"])
-            _require(actual is not None, "Evaluator check lacks a retained observation")
-            _matching((actual["check_fingerprint"], actual["classification"]),
-                      (projection_fingerprint(check), check["requirement"]["classification"]), "check identity")
+        _observation_bindings(packet, sealed, public)

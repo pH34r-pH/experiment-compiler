@@ -49,6 +49,14 @@ def composed_records(packet):
             "implementation": reference("provider"), "configuration": []}, "items": [], "omissions": []}
     packet["context_manifest"]["digest"] = projection_fingerprint(context)
     packet["evaluator_profile"]["digest"] = projection_fingerprint(sealed)
+    environment_fingerprint = projection_fingerprint(environment)
+    packet["evaluator_environment"]["digest"] = environment_fingerprint
+    packet["evidence"]["evaluator"].update(evaluator_id=sealed["evaluator_id"],
+        version=sealed["evaluator_version"], runtime=environment_fingerprint)
+    for observation in packet["checks"]:
+        if observation.get("sandbox_execution") is not None:
+            observation["sandbox_execution"]["environment_fingerprint"] = environment_fingerprint
+            observation["sandbox_receipt"]["digest"] = projection_fingerprint(observation["sandbox_execution"])
     task = {"schema_version": 1, "profile": "repository-work-v1", "source": packet["candidate"]["base"],
         "task": packet["task"], "environment": reference("worker-environment"), "toolchain": reference("toolchain"),
         "context_manifest": packet["context_manifest"], "public_evaluation": {
