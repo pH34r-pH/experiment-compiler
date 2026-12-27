@@ -14,7 +14,7 @@
     } catch {
       /* A local preference is optional. */
     }
-    return "auto";
+    return "dark";
   }
 
   function resolvedTheme(theme) {

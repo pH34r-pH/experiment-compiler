@@ -6,6 +6,7 @@ import sys
 from importlib import metadata, util
 from pathlib import Path
 
+from .agent_profiles import evidence_attempt_fingerprint
 from .archive_policy import PackageReadPolicy
 from .core import PackageError, bounded_read, json_value, sha256, verify_package
 
@@ -87,6 +88,10 @@ def _check_task_binding(result, binding: dict) -> None:
         or result.candidate.digest != expected_candidate
     ):
         raise PackageError("Verified trajectory belongs to a different frozen candidate")
+    if "evidenceAttemptFingerprint" in binding and binding["evidenceAttemptFingerprint"] != (
+        evidence_attempt_fingerprint(attempt.attempt_id, attempt.contract_id)
+    ):
+        raise PackageError("Verified trajectory belongs to a different evaluator attempt or contract")
 
 
 def verify_trajectory(

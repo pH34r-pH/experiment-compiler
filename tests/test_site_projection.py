@@ -312,13 +312,27 @@ class SiteProjectionTest(unittest.TestCase):
         with self.assertRaises(PackageError):
             resolve_article_reference(missing, fixture["compiled_experiment"])
 
-    def test_compiler_style_uses_the_2071_blue_glass_contract_and_controls(self):
+    def test_compiler_style_uses_the_instrument_register_contract_and_controls(self):
         css = (ROOT / "site/assets/site.css").read_text(encoding="utf-8")
-        for token in ("--bg: #f4f9fd", "--ink: #071724", "--muted: #425768",
-                      "--line: #9bb2c3", "--accent: #006fc7", "--bg: #00070d",
-                      "--accent: #29a7ff", "--glass-border:", "--gradient-y:"):
+        tokens = (ROOT / "site/assets/tokens.css").read_text(encoding="utf-8")
+        for token in ("--bg: #f4f9fd", "--ink: #041a2e", "--muted: #41617a",
+                      "--line: rgba(8, 74, 122, 0.22)", "--accent: #006ce0", "--bg: #00070d",
+                      "--accent: #29a7ff", "--header-h: 58px", "--content-max: 1180px"):
+            self.assertIn(token, tokens)
+        # The register palette has one owner; site.css must not redefine it for screens.
+        screen_css = css.split("@media (prefers-contrast: more)")[0]
+        for role in ("--bg:", "--ink:", "--muted:", "--line:", "--accent:"):
+            self.assertNotIn(role, screen_css)
+        for token in ("--glass-border:", "--gradient-y:"):
             self.assertIn(token, css)
-        self.assertIn("height: 58px", css)
+        self.assertIn("height: var(--header-h)", css)
+        self.assertIn("var(--content-max)", css)
+        breakpoints = set(re.findall(r"@media \((?:max|min)-width: ([\d.]+)px\)", css))
+        self.assertEqual({"599.98", "839.98", "1199.98", "1599.98"}, breakpoints)
+        for page in ((ROOT / "site/index.html").read_text(encoding="utf-8"),
+                     render_detail({"id": "themed", "title": "Themed"})):
+            self.assertIn('data-register="instrument" data-theme="dark"', page)
+            self.assertLess(page.index("assets/tokens.css"), page.index("assets/site.css"))
         self.assertIn("min-height: 44px", css)
         self.assertIn("min-height: 48px", css)
         self.assertIn("backdrop-filter: blur(18px)", css)

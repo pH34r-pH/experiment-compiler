@@ -1,0 +1,65 @@
+{
+  "scope": "Synthetic source accounting. No model was trained or deployed.",
+  "frozenDesign": {
+    "unit": "independent training seed",
+    "seeds": {
+      "replicate-a": 11,
+      "replicate-b": 29
+    },
+    "data": [
+      "synthetic-row-0",
+      "synthetic-row-1"
+    ],
+    "evaluator": "Mean loss on exactly the two fixture rows. Lower is better.",
+    "topologies": {
+      "dense": "three active units",
+      "gated-no-removal": "three units with one masked",
+      "carved": "the masked unit removed",
+      "smaller": "two units trained separately"
+    },
+    "proxyPrediction": "The carved treatment will improve on gated-no-removal at the same seed.",
+    "rule": "Retain the dense, gated, carved and smaller treatments for each seed. Require all controls for a complete comparison. Only train a follow-up when all four outcomes are available."
+  },
+  "selectedResult": {
+    "seed": 11,
+    "loss": {
+      "dense": 2,
+      "gated-no-removal": 2,
+      "carved": 2
+    },
+    "carved": "no benefit over gated-no-removal",
+    "smaller": "missing control",
+    "followUp": "not issued because a control is missing",
+    "lineage": [
+      {
+        "id": "seed-11-checkpoint",
+        "parent": "seed-11-dense"
+      },
+      {
+        "id": "seed-11-mask",
+        "parent": "seed-11-checkpoint"
+      },
+      {
+        "id": "seed-11-removed",
+        "parent": "seed-11-mask"
+      },
+      {
+        "id": "seed-11-export",
+        "parent": "seed-11-removed"
+      },
+      {
+        "id": "seed-11-quantized",
+        "parent": "seed-11-export"
+      }
+    ],
+    "evaluationRepeats": [
+      "seed-11-export",
+      "seed-11-export"
+    ]
+  },
+  "secondSeed": {
+    "seed": 29,
+    "status": "interrupted",
+    "reason": "No outcome was available for this seed."
+  }
+}

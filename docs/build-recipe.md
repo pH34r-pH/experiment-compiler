@@ -166,8 +166,19 @@ experiment-compiler finalize attempt.zip \
   --review publication-review.md \
   --review-summary "Source-authored review of this exact attempt for release." \
   --reviewer-name "Reviewer name" \
-  --output final.zip
+  --output final.zip --receipt finalization.json
 ```
+
+With the optional `--receipt` flag (component parameter `receipt`), finalization
+saves the same JSON bytes it prints. Use a new file separate from the inputs,
+the ZIP and the sibling `.source` tree. Retain it with the package. It binds
+the ZIP and parent digests, selected attempt, decision and review hashes,
+and any supplied coverage record. Omitted coverage stays `unassessed`.
+The receipt records integrity only. It cannot authorize publication or
+establish a scientific outcome. A receipt write failure returns a nonzero
+exit status. If the write fails after assembly, the ZIP and source tree
+remain intact and standard output still carries the report. Save those bytes
+and verify the package digest before using the report.
 
 The final package carries the exact selected attempt ZIP and its complete verified member closure. Its RO-Crate describes the decision as a CreativeWork about the selected executed action, and the review as a Schema.org Review whose `itemReviewed` is the digest-addressed attempt file. PROV-O links both records and the final root to that package. The source-authored summary appears directly in catalog metadata. The protocol CreativeWork remains `Draft` while the artifact awaits repository review. The attached source-authored review records the study's evidence. The protected main-branch deployment governs Compiler catalog publication, and the [archive handoff](integration-contracts.md#archive-handoff) governs the separate archival release. Failed, negative, or inconclusive experiments can all be finalized.
 

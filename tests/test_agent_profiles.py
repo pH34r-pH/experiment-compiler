@@ -2,12 +2,14 @@
 import copy
 import importlib.util
 import json
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from offline_fixture_helpers import offline_operations
@@ -15,6 +17,7 @@ from repository_profile_helpers import composed_records, projected_trajectory, r
 
 from experiment_compiler.agent_profiles import SOURCE, projection_fingerprint
 from experiment_compiler.archive_policy import PackageReadPolicy, ResourcePolicyError
+from experiment_compiler.attestation import verify_attestation
 from experiment_compiler.core import (
     PackageError,
     canonical,
@@ -80,6 +83,136 @@ class RepositoryAgentProfileTests(unittest.TestCase):
         self.assertEqual(verified["repositoryAgent"]["acceptance"], "not-evaluated")
         self.assertEqual(verified["repositoryAgent"]["trainingEligibility"], "not-granted")
 
+    def test_composed_evaluator_identity_is_bound(self):
+        records = composed_records(self.packet)
+        report, archive = self.package(records, audience="private-evaluator")
+        verify_package(archive, expected_sha256=report["packageSha256"])
+        archive.unlink()
+        mutations = (
+            ("repository-evidence", ("evidence", "evaluator", "evaluator_id"), "another-evaluator"),
+            ("repository-evidence", ("evidence", "evaluator", "version"), "another-version"),
+            ("repository-evidence", ("evidence", "evaluator", "runtime"), "sha256:" + "0" * 64),
+            ("repository-evidence", ("evaluator_environment", "digest"), "sha256:" + "0" * 64),
+            ("repository-evidence", ("sandbox_implementation", "digest"), "sha256:" + "0" * 64),
+            ("repository-evidence", ("task", "digest"), "sha256:" + "0" * 64),
+            ("repository-evaluator-public", ("evaluator_id",), "another-evaluator"),
+            ("repository-evaluator-public", ("requirements", 0, "description"), "different requirement"),
+        )
+        for kind, path, value in mutations:
+            with self.subTest(kind=kind, path=path):
+                changed = json.loads(json.dumps(records))
+                node = changed[kind]
+                for key in path[:-1]:
+                    node = node[key]
+                node[path[-1]] = value
+                with patch("experiment_compiler.agent_disclosure.validate_bindings"):
+                    report, archive = self.package(changed, audience="private-evaluator")
+                with self.assertRaisesRegex(PackageError, "evaluator (identity|projection)"):
+                    verify_package(archive, expected_sha256=report["packageSha256"])
+                archive.unlink()
+
+        public_only = {key: value for key, value in records.items()
+                       if key in ("repository-evaluator-public", "repository-evidence")}
+        _, archive = self.package(public_only, audience="private-evaluator")
+        archive.unlink()
+        public_only["repository-evidence"]["evidence"]["evaluator"]["version"] = "different"
+        with self.assertRaisesRegex(PackageError, "evaluator identity"):
+            self.package(public_only, audience="private-evaluator")
+
+    def test_retained_sandbox_facts_match_the_execution_receipt_and_environment(self):
+        for mismatch in ("reference", "digest", "environment"):
+            with self.subTest(mismatch=mismatch):
+                packet = copy.deepcopy(self.packet)
+                check = next(item for item in packet["checks"] if item["sandbox_execution"] is not None)
+                if mismatch == "environment":
+                    check["sandbox_execution"]["environment_fingerprint"] = "sha256:" + "0" * 64
+                    check["sandbox_receipt"]["digest"] = projection_fingerprint(check["sandbox_execution"])
+                else:
+                    check["sandbox_receipt"][mismatch] = ("urn:other" if mismatch == "reference"
+                                                          else "sha256:" + "0" * 64)
+                with self.assertRaisesRegex(PackageError, "sandbox"):
+                    self.package({"repository-evidence": packet}, audience="private-evaluator")
+
+    def test_normalized_exports_require_explicit_defaults_before_binding(self):
+        for path in (("checks", 2, "sandbox_execution"), ("checks", 0, "sandbox_execution", "startup_verified"),
+                     ("evidence", "checks"), ("evidence", "verified"), ("evidence", "unresolved")):
+            with self.subTest(path=path):
+                packet = copy.deepcopy(self.packet)
+                node = packet
+                for key in path[:-1]:
+                    node = node[key]
+                del node[path[-1]]
+                with self.assertRaisesRegex(PackageError, "pinned schema"):
+                    self.package({"repository-evidence": packet}, audience="private-evaluator")
+
+    def _reject_repinned_records(self, records, reason):
+        with patch("experiment_compiler.agent_disclosure.validate_bindings"):
+            report, archive = self.package(records, audience="private-evaluator")
+        data = archive.read_bytes()
+        archive.unlink()
+        with self.assertRaisesRegex(PackageError, reason):
+            verify_bytes(data, expected_sha256=report["packageSha256"])
+
+    def test_valid_packet_cannot_add_an_observation_to_the_declared_profile(self):
+        for kind in ("repository-evaluator-public", "repository-evaluator-sealed"):
+            with self.subTest(kind=kind):
+                records = composed_records(self.packet)
+                packet = records["repository-evidence"]
+                for view in (packet, packet["evidence"]):
+                    view["checks"].append(dict(view["checks"][-1], predicate_id="undeclared"))
+                packet["evidence"]["verified"].append("undeclared")
+                self._reject_repinned_records({kind: records[kind], "repository-evidence": packet}, "profile observations")
+
+    def test_observation_cannot_contradict_the_retained_sandbox(self):
+        for changes in ({"stdout_digest": "sha256:" + "1" * 64}, {"stderr_digest": None}, {"exit_code": 7},
+                        {"outcome": "timeout", "state": "UNKNOWN"}, {"sandbox_execution": None, "sandbox_receipt": None}):
+            with self.subTest(fields=list(changes)):
+                packet = copy.deepcopy(self.packet)
+                packet["checks"][0].update(changes)
+                if "outcome" in changes:
+                    packet.update(validity="invalid", invalid_reasons=["public:timeout"])
+                    packet["evidence"]["verified"].remove("public")
+                    packet["evidence"]["unresolved"] = ["public"]
+                    packet["evidence"]["checks"][0].update(state="UNKNOWN", detail="repository check timeout")
+                self._reject_repinned_records({"repository-evidence": packet}, "sandbox")
+
+    def test_synthetic_or_non_command_evidence_cannot_claim_a_live_sandbox(self):
+        packet = copy.deepcopy(self.packet)
+        command = packet["checks"][0]
+        command["sandbox_execution"]["provenance"] = "synthetic-fixture"
+        command["sandbox_receipt"]["digest"] = projection_fingerprint(command["sandbox_execution"])
+        self._reject_repinned_records({"repository-evidence": packet}, "sandbox provenance")
+        packet = copy.deepcopy(self.packet)
+        packet["checks"][2]["sandbox_receipt"] = command["sandbox_receipt"]
+        self._reject_repinned_records({"repository-evidence": packet}, "sandbox fields")
+
+    def test_private_packet_must_not_collapse_duplicate_or_contradictory_predicates(self):
+        for changed in ("checks", "summary", "state", "verified", "unresolved"):
+            with self.subTest(changed=changed):
+                packet = copy.deepcopy(self.packet)
+                summary = packet["evidence"]
+                if changed == "checks":
+                    packet["checks"].append(copy.deepcopy(packet["checks"][0]))
+                elif changed == "summary":
+                    summary["checks"].append(copy.deepcopy(summary["checks"][0]))
+                elif changed == "state":
+                    summary["checks"][0]["state"] = "UNKNOWN"
+                else:
+                    summary[changed] = ["unrelated"]
+                with self.assertRaisesRegex(PackageError, "observations"):
+                    self.package({"repository-evidence": packet}, audience="private-evaluator")
+
+    def test_private_evaluator_is_ineligible_before_native_verification(self):
+        report, package = self.package(audience="private-evaluator")
+        output = self.root / "attestation.json"
+        with patch("experiment_compiler.attestation.subprocess.run") as native, \
+                self.assertRaisesRegex(PackageError, "Sealed evaluator packages"):
+            verify_attestation(package, report["packageSha256"], repository="fixture/compiler",
+                source_commit="a" * 40, signer_workflow="fixture/compiler/.github/workflows/lifecycle.yml",
+                output=output)
+        native.assert_not_called()
+        self.assertFalse(output.exists())
+
     def test_repository_records_are_budgeted_and_opened_once(self):
         report, package = self.package()
         record = "records/repository-evidence.json"
@@ -112,6 +245,8 @@ class RepositoryAgentProfileTests(unittest.TestCase):
                 if state == "UNKNOWN":
                     packet["evidence"]["unresolved"] = ["public"]
                     packet.update(validity="invalid", invalid_reasons=["public:timeout"])
+                    packet["checks"][0].update(sandbox_receipt=None, sandbox_execution=None,
+                                               stdout_digest=None, stderr_digest=None, exit_code=None)
                 report, output = self.package({"repository-evidence": packet}, audience="private-evaluator")
                 self.assertEqual(report["repositoryAgent"]["acceptance"], "not-evaluated")
                 output.unlink()
@@ -265,7 +400,25 @@ class RepositoryAgentProfileTests(unittest.TestCase):
             data.symlink_to(moved)
         except (NotImplementedError, PermissionError):
             self.skipTest("symbolic links unavailable")
+        except OSError as exc:
+            # Windows can report ERROR_PRIVILEGE_NOT_HELD as a plain OSError.
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+            self.skipTest("Windows symbolic-link privilege unavailable")
         with self.assertRaisesRegex(PackageError, "exact regular-file inventory|linked paths"):
+            verify_corpus(*paths, **pins)
+
+    def test_corpus_rejects_a_reparse_point_even_with_regular_mode_and_matching_bytes(self):
+        paths, pins, _ = self.corpus_package(*self.corpus_fixture())
+        original = Path.lstat
+
+        def attributed(path):
+            info = original(path)
+            if path == paths[2] / "case.txt":
+                return SimpleNamespace(st_mode=info.st_mode, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            return info
+
+        with patch.object(Path, "lstat", attributed), self.assertRaisesRegex(PackageError, "linked paths"):
             verify_corpus(*paths, **pins)
 
     def test_bound_trajectory_references_require_private_task_and_pinned_source(self):
@@ -281,13 +434,16 @@ class RepositoryAgentProfileTests(unittest.TestCase):
                          references=[dict(bound, source=SOURCE)])
 
     def trajectory_package(self, terminal="settled", *, repository_id=None, candidate_record=None,
-                           result_candidate=None, reference_digest=None):
-        task = composed_records(self.packet)["repository-task"]
+                           result_candidate=None, reference_digest=None, packet=None):
+        records = composed_records(self.packet if packet is None else packet)
+        task = records["repository-task"]
         result, trace = retained_trajectory(task, terminal, repository_id=repository_id, candidate=result_candidate)
         result_path, trace_path = self.root / "result.json", self.root / "trace.jsonl"
         result_path.write_bytes(result.model_dump_json().encode())
         trace_path.write_bytes(trace)
         documents = {"repository-task": task}
+        if packet is not None:
+            documents["repository-evidence"] = records["repository-evidence"]
         if candidate_record:
             documents["repository-candidate"] = candidate_record
         report, archive = self.package(documents, audience="private-evaluator",
@@ -297,6 +453,54 @@ class RepositoryAgentProfileTests(unittest.TestCase):
             "expected_sha256": report["packageSha256"], "expected_result_fingerprint": result.fingerprint,
             "max_bytes": len(result_path.read_bytes()) + len(trace),
         }
+
+    @unittest.skipUnless(HAS_TRAJECTORY_EXTRA, "install the pinned trajectory extra")
+    def test_fresh_package_pin_cannot_join_another_attempt_or_contract_to_the_same_candidate(self):
+        from long_haul.work.repository_models import DigestReference
+
+        candidate = self.packet["candidate"]
+        frozen = DigestReference(reference="artifact:frozen-worker-candidate", digest=projection_fingerprint(candidate))
+        evidence = self.packet["evidence"]
+        evidence.update(attempt_id="attempt", contract_id="contract", packet_id="distinct-private-packet")
+        paths, pins = self.trajectory_package(packet=self.packet, result_candidate=frozen)
+        with offline_operations():
+            receipt = verify_trajectory(*paths, **pins)
+        self.assertEqual(receipt["acceptance"], "not_evaluated")
+        self.assertEqual(receipt["candidateDisposition"], "frozen")
+        for field, substitute in (("attempt_id", evidence["packet_id"]), ("contract_id", "different-contract")):
+            for separate_candidate in (None, candidate):
+                with self.subTest(field=field, separate_candidate=separate_candidate is not None):
+                    paths[0].unlink()
+                    swapped = copy.deepcopy(self.packet)
+                    swapped["evidence"][field] = substitute
+                    paths, changed = self.trajectory_package(
+                        packet=swapped, result_candidate=frozen, candidate_record=separate_candidate,
+                    )
+                    self.assertNotEqual(changed["expected_sha256"], pins["expected_sha256"])
+                    self.assertEqual(changed["expected_result_fingerprint"], pins["expected_result_fingerprint"])
+                    with offline_operations(), self.assertRaisesRegex(PackageError, "attempt or contract"):
+                        verify_trajectory(*paths, **changed)
+
+    def test_packet_binding_is_conditional_and_never_copies_private_identifiers_into_reports(self):
+        packet = composed_records(self.packet)
+        attempt = {"attempt_id": "private-attempt-label", "contract_id": "private-contract-label"}
+        packet["repository-evidence"]["evidence"].update(attempt)
+        documents = {"repository-task": packet["repository-task"]}
+        ref = trajectory_reference("sha256:" + "1" * 64, "sha256:" + "2" * 64)
+        for include_packet in (False, True):
+            with self.subTest(include_packet=include_packet):
+                if include_packet:
+                    documents["repository-evidence"] = packet["repository-evidence"]
+                report, path = self.package(documents, audience="private-evaluator", references=[ref])
+                for view in (report, verify_package(path, expected_sha256=report["packageSha256"])):
+                    binding = view["repositoryAgent"]["trajectoryBinding"]
+                    if include_packet:
+                        self.assertEqual(binding["evidenceAttemptFingerprint"], projection_fingerprint(attempt))
+                    else:
+                        self.assertNotIn("evidenceAttemptFingerprint", binding)
+                    for value in attempt.values():
+                        self.assertNotIn(value, json.dumps(view))
+                path.unlink()
 
     @unittest.skipUnless(HAS_TRAJECTORY_EXTRA, "install the pinned trajectory extra")
     def test_verified_trajectory_reports_exact_attempt_without_running_package(self):
@@ -310,6 +514,7 @@ class RepositoryAgentProfileTests(unittest.TestCase):
         self.assertEqual(receipt["resultFingerprint"], pins["expected_result_fingerprint"])
         self.assertEqual(receipt["traceDigest"], "sha256:" + sha256(paths[2].read_bytes()))
         self.assertEqual(receipt["packageSha256"], pins["expected_sha256"])
+        self.assertEqual(self.trajectory_cli(paths, pins), receipt)
 
     @unittest.skipUnless(HAS_TRAJECTORY_EXTRA, "install the pinned trajectory extra")
     def test_projected_wire_events_round_trip_through_compiler_readback(self):
@@ -343,13 +548,52 @@ class RepositoryAgentProfileTests(unittest.TestCase):
             verify_trajectory(*paths, **pins)
 
     @unittest.skipUnless(HAS_TRAJECTORY_EXTRA, "install the pinned trajectory extra")
-    def test_trajectory_command_retains_a_zero_event_provider_failure(self):
-        paths, pins = self.trajectory_package("provider_failure")
+    def test_projected_read_edit_and_evaluator_packet_share_one_frozen_attempt(self):
+        from long_haul.work.repository_models import DigestReference
+
+        records = composed_records(self.packet)
+        task, packet = records["repository-task"], records["repository-evidence"]
+        packet["evidence"].update(attempt_id="attempt", contract_id="contract", packet_id="distinct-packet")
+        candidate = DigestReference(reference="artifact:frozen-worker-candidate",
+                                    digest=projection_fingerprint(packet["candidate"]))
+        result, trace = projected_trajectory(task, candidate=candidate)
+        pin = result.fingerprint
+        events = [json.loads(line) for line in trace.splitlines()]
+        self.assertEqual([(e["tool"], e["outcome"]) for e in events if e["phase"] == "end"],
+                         [("read", "success"), ("edit", "success")])
+        for text in (b"SYNTHETIC_PRIVATE_CANARY", b"fixture/code.py", b"a - b", b"a + b"):
+            self.assertNotIn(text, trace)
+        sidecar, actions = self.root / "result.json", self.root / "trace.jsonl"
+        sidecar.write_bytes(result.model_dump_json().encode())
+        actions.write_bytes(trace)
+        with offline_operations():
+            report, archive = self.package(
+                {"repository-task": task, "repository-evidence": packet}, audience="private-evaluator",
+                references=[trajectory_reference(pin, result.trace.digest)],
+            )
+            receipt = verify_trajectory(archive, sidecar, actions, expected_sha256=report["packageSha256"],
+                                        expected_result_fingerprint=pin, max_bytes=65536)
+        self.assertEqual(receipt["scope"], "semantic-trajectory-integrity-only")
+        self.assertEqual(receipt["traceDigest"], "sha256:" + sha256(trace))
+        self.assertEqual(receipt["resultFingerprint"], pin)
+        self.assertEqual(receipt["eventCount"], 5)
+        self.assertEqual(receipt["terminal"], "settled")
+        self.assertEqual(receipt["candidateDisposition"], "frozen")
+        self.assertEqual(receipt["acceptance"], "not_evaluated")
+        self.assertEqual(receipt["trainingEligibility"], "not-granted")
+
+    @staticmethod
+    def trajectory_cli(paths, pins):
         command = [sys.executable, "-m", "experiment_compiler", "verify-trajectory", *(str(path) for path in paths),
                    "--expected-sha256", pins["expected_sha256"], "--expected-result-fingerprint",
                    pins["expected_result_fingerprint"], "--max-trajectory-bytes", str(pins["max_bytes"])]
-        completed = subprocess.run(command, cwd=ROOT, check=True, capture_output=True)
-        receipt = json.loads(completed.stdout)
+        completed = subprocess.run(command, cwd=ROOT, check=True, capture_output=True, timeout=30)
+        return json.loads(completed.stdout)
+
+    @unittest.skipUnless(HAS_TRAJECTORY_EXTRA, "install the pinned trajectory extra")
+    def test_trajectory_command_retains_a_zero_event_provider_failure(self):
+        paths, pins = self.trajectory_package("provider_failure")
+        receipt = self.trajectory_cli(paths, pins)
         self.assertEqual(receipt["terminal"], "provider_failure")
         self.assertEqual(receipt["eventCount"], 0)
         self.assertEqual(receipt["candidateDisposition"], "none")

@@ -69,9 +69,9 @@ class ProtocolCoverageTests(unittest.TestCase):
         )
         return attempt, attempt_id, coverage
 
-    def campaign_fixture(self, directory, *, result_content=None, obligation_ids=None):
+    def campaign_fixture(self, directory, *, result_content=None, obligation_ids=None, protocol_content=None):
         attempt, attempt_id, coverage = self.fixture(directory, result_content=result_content,
-                                                      obligation_ids=obligation_ids)
+                                                      obligation_ids=obligation_ids, protocol_content=protocol_content)
         separate = directory / "excluded-attempt"
         separate.mkdir()
         excluded, plan_sha256, _, excluded_id = test_revision.RevisionTests()._attempt(

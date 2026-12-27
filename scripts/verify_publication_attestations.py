@@ -14,7 +14,24 @@ sys.path.insert(0, str(ROOT))
 
 from check_clean_rebuilds import publication_candidates
 
-from experiment_compiler.core import PackageError, json_value
+from experiment_compiler.core import PackageError, bounded_read, json_value, sha256_file
+
+
+def _check_clean_rebuild(clean, commit, recipe, package, digest):
+    expected = {
+        "schemaVersion": 1, "scope": "exact-source-clean-rebuild", "status": "verified",
+        "builderSourceCommit": commit, "recipe": recipe.relative_to(ROOT).as_posix(),
+        "recipeSha256": sha256_file(recipe), "compilerModuleSha256": sha256_file(ROOT / "experiment_compiler/core.py"),
+        "packageSha256": digest, "packageSizeBytes": package.stat().st_size,
+        "scientificReproduction": "not-run", "publicationAuthorized": False,
+    }
+    if not isinstance(clean, dict) or any(
+        type(clean.get(key)) is not type(value) or clean[key] != value for key, value in expected.items()
+    ):
+        raise PackageError("Signed promotion requires an exact successful clean rebuild")
+    environment = clean.get("environment")
+    if not isinstance(environment, dict) or environment.get("recipeSha256") != expected["recipeSha256"]:
+        raise PackageError("Clean rebuild environment differs from the reviewed recipe")
 
 
 def main():
@@ -25,10 +42,9 @@ def main():
     parser.add_argument("--verbose", action="store_true", help="report bounded verification diagnostics on stderr")
     args = parser.parse_args()
     repository = os.environ["GITHUB_REPOSITORY"]
-    for _, package, digest in publication_candidates(args.site):
-        clean = json_value((args.output / (digest + ".clean-rebuild.json")).read_bytes())
-        if (clean["builderSourceCommit"], clean["packageSha256"], clean["status"]) != (args.source_commit, digest, "verified"):
-            raise PackageError("Signed promotion requires an exact successful clean rebuild")
+    for recipe, package, digest in publication_candidates(args.site):
+        clean = json_value(bounded_read(args.output / (digest + ".clean-rebuild.json")))
+        _check_clean_rebuild(clean, args.source_commit, recipe, package, digest)
         parameters = {"package": str(package), "expected-sha256": digest, "repository": repository,
             "source-commit": args.source_commit, "signer-workflow": repository + "/.github/workflows/lifecycle.yml",
             "output": str(args.output / (digest + ".attestation.json"))}

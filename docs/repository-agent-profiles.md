@@ -17,6 +17,8 @@ Use complete normalized Long-Haul JSON exports, including default/null fields. M
 
 Repository profile packages admit only their explicitly typed JSON records and the package manifest. Unclassified payloads, raw logs, hidden tests, alternative schemas, and unlisted members are rejected. Legacy `EvidencePacket` extras are forbidden, and public diagnostic fields admit only the pinned evaluator's fixed outcome labels and predicate references. Digest fields cannot carry raw output. Records declaring private classification are rejected from public packages; these checks do not authenticate the classification. Actual public eligibility still requires reviewed resource-policy admission outside the package's assertions.
 
+When a package includes both evaluator views, the public record must match the sealed profile's public projection. The packet must identify the same task, evaluator and version. With a sealed profile, the runtime, environment fingerprint and sandbox reference must also match. Completed command checks require retained sandbox facts. The reader compares the receipt, environment, outcome, output digests and exit code. A fixture cannot claim the live gVisor implementation. Each predicate appears once in each set of observations, with consistent states and verified and unresolved lists. For a packet marked valid, the observed predicates and classifications must exactly cover the included evaluator requirements. A correctly recorded failure or timeout remains valid evidence of that outcome.
+
 ## Private-check disclosure gate
 
 Long-Haul #245 identified a disclosure problem in the original #243 profile: bare hashes of low-entropy private inputs, expected outputs, or an entire sealed profile can support dictionary guesses. A schema-valid digest is therefore insufficient public-disclosure evidence.
@@ -28,6 +30,15 @@ The `private-evaluator` audience can retain full evaluator profiles and unsucces
 Package verification reports `acceptance: not-evaluated` and `trainingEligibility: not-granted`. Governed corpus readback and rights depend on Long-Haul #248.
 
 ## Semantic trajectory readback
+
+When a package also carries `repository-evidence`, the retained worker
+attempt and contract IDs must match the evaluator packet's `attempt_id`
+and `contract_id`. The evaluator can use a separate `packet_id`. The
+private package report binds both IDs in `evidenceAttemptFingerprint`
+using the existing projection fingerprint. This keeps free text out of
+the report. Rebuilding the package with a new checksum cannot make an
+unrelated attempt match. Task-only and candidate-only records have no
+evaluator identity to compare. A match establishes consistency only.
 
 A `private-evaluator` package with a typed `repository-task` record can add a `semantic-trajectory` reference. Set `qualification` to `readback-required`, `source` to repository `pH34r-pH/long-haul` at `64c81d31fc8193cd2ff9e96a8df1751f86f8a21c`, and `reference` to `artifact:semantic-trace-v1/<result-fingerprint>`. The result fingerprint includes its `sha256:` prefix. Set the reference's `digest` to the exact trace digest from the canonical `HarnessResult`. The result fingerprint distinguishes attempts that have the same empty trace. The package keeps the typed task and reference. The authorized evidence store keeps the original result JSON and JSONL bytes. [Long-Haul trace verifier](https://github.com/pH34r-pH/long-haul/pull/310)
 

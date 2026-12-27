@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import tempfile
 from pathlib import Path
 
 from . import __version__
@@ -112,6 +113,7 @@ def _build_parser() -> argparse.ArgumentParser:
                           help="optional source-authored selected-attempt protocol coverage JSON")
     finalize.add_argument("--output", required=True, type=Path,
                           help="new immutable final ZIP; writes a sibling .source closure")
+    finalize.add_argument("--receipt", type=Path, help="save the finalization report to a new JSON file")
 
     coverage = commands.add_parser("inspect-coverage", help="read exact source-authored protocol coverage")
     coverage.add_argument("package", type=Path)
@@ -164,12 +166,35 @@ def _revise(args: argparse.Namespace) -> dict:
     )
 
 
+def _final_receipt(path: Path, output: Path, protected: set[Path]) -> Path:
+    """Keep the report separate from inputs, the final ZIP and its source closure."""
+    try:
+        receipt = path.resolve()
+        if path.is_symlink() or receipt.exists():
+            raise PackageError("Finalization receipt must be a new file")
+        for reserved in (output.resolve(), output.with_name(output.stem + ".source").resolve(), *protected):
+            if receipt.is_relative_to(reserved) or reserved.is_relative_to(receipt):
+                raise PackageError("Finalization receipt must be separate from inputs and outputs")
+        parent = next((p for p in receipt.parents if p.exists()), None)
+        if parent is None or not parent.is_dir():
+            raise PackageError("Finalization receipt requires a directory")
+        # Probe without creating the report or any missing directories on invalid input.
+        with tempfile.TemporaryFile(dir=parent) as probe:
+            probe.write(b"0")
+            probe.flush()
+    except (RuntimeError, OSError) as exc:
+        raise PackageError(f"Cannot prepare finalization receipt path ({exc})") from exc
+    return receipt
+
+
 def _finalize(args: argparse.Namespace) -> dict:
     protected = {args.parent_package.resolve(), args.decision.resolve(), args.review.resolve()}
     if args.coverage_record is not None:
         protected.add(args.coverage_record.resolve())
     if args.output.resolve() in protected:
         raise PackageError("Final output must not replace its parent package or source record")
+    if args.receipt is not None:
+        args.receipt = _final_receipt(args.receipt, args.output, protected)
     return finalize_package(
         args.parent_package,
         args.output,
@@ -267,11 +292,17 @@ _COMMANDS = {
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
-        result = _COMMANDS[args.command](args)
+        report = canonical(_COMMANDS[args.command](args))
         receipt = getattr(args, "receipt", None)
         if receipt:
-            write_once(receipt, canonical(result))
-        sys.stdout.buffer.write(canonical(result))
+            try:
+                write_once(receipt, report)
+            except (PackageError, OSError) as exc:
+                if args.command != "finalize":
+                    raise
+                sys.stdout.buffer.write(report)
+                raise PackageError(f"Final package created but receipt write failed ({exc})") from exc
+        sys.stdout.buffer.write(report)
         return 0
     except (PackageError, OSError) as exc:
         print(f"experiment-compiler: {exc}", file=sys.stderr)

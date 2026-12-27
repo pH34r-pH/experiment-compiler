@@ -464,6 +464,88 @@ class RevisionTests(unittest.TestCase):
             with self.assertRaisesRegex(PackageError, "not an executed CreateAction"):
                 _read_parent_attempt(malformed.read_bytes(), attempt_id)
 
+    def test_finalize_cli_rejects_receipt_collisions_before_assembly(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+
+        from experiment_compiler.__main__ import main
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / "result" / "final.zip"
+            source = output.with_suffix(".source")
+            inputs = [root / name for name in ("parent.zip", "decision.md", "review.md", "coverage.json")]
+            for path in inputs:
+                path.write_bytes(b"retained input")
+            command = [
+                "finalize", str(inputs[0]), "--expected-sha256", "0" * 64, "--attempt-id", "attempt",
+                "--id", "final", "--title", "Synthetic test", "--output", str(output),
+                "--decision", str(inputs[1]), "--decision-summary", "No claim.",
+                "--review", str(inputs[2]), "--review-summary", "Synthetic only.",
+                "--reviewer-name", "Fixture reviewer", "--coverage-record", str(inputs[3]),
+            ]
+            for receipt in [*inputs, output, source, source / "extra.json", output / "nested",
+                            output.parent, root, inputs[0] / "child", source / "folder" / ".." / "extra"]:
+                with self.subTest(receipt=receipt), patch("experiment_compiler.__main__.finalize_package") as finalize:
+                    error = StringIO()
+                    with redirect_stderr(error):
+                        self.assertEqual(main([*command, "--receipt", str(receipt)]), 1)
+                    self.assertIn("receipt", error.getvalue().lower())
+                    finalize.assert_not_called()
+                    self.assertFalse(output.parent.exists())
+                    self.assertTrue(all(path.read_bytes() == b"retained input" for path in inputs))
+
+            with patch("experiment_compiler.__main__.finalize_package") as finalize, \
+                    patch("tempfile.TemporaryFile", side_effect=PermissionError("unwritable")), \
+                    redirect_stderr(StringIO()) as error:
+                self.assertEqual(main([*command, "--receipt", str(root / "receipt.json")]), 1)
+                self.assertIn("receipt", error.getvalue().lower())
+                finalize.assert_not_called()
+                self.assertFalse(output.parent.exists())
+
+    def test_finalize_cli_receipt_matches_stdout_for_retained_attempt(self):
+        evidence = ROOT / "examples/muon-unit-hypersphere-depth3-multiseed-v1-final-87409154/evidence"
+        digest = "0fb8db51740f3f48e2bbcf20b4cbb0cbbe6ac9dc2b931439ba71617c3fb94b89"
+        parent = evidence / "finalization" / digest / "parent-attempt-package.zip"
+        decision = evidence / "scientific-decision.md"
+        review = evidence / "publication-review.md"
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "final.zip"
+            receipt = output.parent / "reports" / "final.json"
+            command = [
+                sys.executable, "-m", "experiment_compiler", "finalize", str(parent),
+                "--expected-sha256", digest, "--attempt-id", "87409154e60d",
+                "--id", "offline-readback", "--title", "Retained attempt readback",
+                "--decision", str(decision), "--decision-summary", "See retained record.",
+                "--review", str(review), "--review-summary", "See retained review.",
+                "--reviewer-name", "Readback fixture", "--output", str(output), "--receipt", str(receipt),
+            ]
+            result = subprocess.run(command, cwd=ROOT, capture_output=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(receipt.read_bytes(), result.stdout)
+            data = json.loads(result.stdout)
+            self.assertEqual(data["packageSha256"], sha256_file(output))
+            self.assertEqual(data["parentPackageSha256"], digest)
+            self.assertEqual(data["decisionSha256"], sha256_file(decision))
+            self.assertEqual(data["reviewRecordSha256"], sha256_file(review))
+            self.assertEqual(data["selectedAttemptId"], "87409154e60d")
+            self.assertEqual(data["coverage"]["status"], "unassessed")
+            self.assertEqual(data["scientificReproduction"], "not-run")
+
+            # A late I/O failure must leave the operator the exact report for the immutable outputs.
+            from experiment_compiler.__main__ import main
+            failed_output = output.with_name("second.zip")
+            failed_receipt = receipt.with_name("failed.json")
+            with patch("experiment_compiler.__main__.write_once", side_effect=OSError("disk full")), \
+                    patch("sys.stdout") as stdout, patch("sys.stderr") as stderr:
+                self.assertEqual(main([*command[3:-4], "--output", str(failed_output),
+                                       "--receipt", str(failed_receipt)]), 1)
+            stdout.buffer.write.assert_called_once_with(result.stdout)
+            self.assertIn("disk full", str(stderr.write.call_args_list))
+            self.assertFalse(failed_receipt.exists())
+            self.assertEqual(sha256_file(failed_output), data["packageSha256"])
+            self.assertTrue((failed_output.with_suffix(".source") / "experiment.json").is_file())
+
     def test_finalization_binds_explicit_interpretation_and_review_to_attempt(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
