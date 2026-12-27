@@ -103,6 +103,65 @@ def _matching(actual, expected, label):
     _require(actual == expected, "Stale or mismatched repository evidence " + label)
 
 
+def _sandbox_bindings(packet):
+    from .agent_profiles import projection_fingerprint
+
+    for check in packet["checks"]:
+        execution = check["sandbox_execution"]
+        if execution is None:
+            continue
+        _matching(check["sandbox_receipt"], {
+            "reference": "urn:long-haul:sandbox:" + execution["container_id"],
+            "digest": projection_fingerprint(execution),
+        }, "sandbox receipt")
+        _matching(execution["environment_fingerprint"], packet["evaluator_environment"]["digest"],
+                  "sandbox environment")
+
+
+def _evaluator_bindings(public, sealed, packet):
+    from .agent_profiles import projection_fingerprint
+
+    if sealed is not None and public is not None:
+        projection = {key: sealed[key] for key in ("profile", "evaluator_id", "evaluator_version", "task")}
+        projection["requirements"] = [check["requirement"] for check in sealed["checks"]]
+        projection["public_checks"] = [check for check in sealed["checks"]
+                                       if check["requirement"]["classification"] == "PUBLIC"]
+        _matching(public, projection, "public evaluator projection")
+    if packet is None:
+        return
+    if sealed is not None:
+        environment = projection_fingerprint(sealed["environment"])
+        evaluator = packet["evidence"]["evaluator"]
+        _matching((evaluator["evaluator_id"], evaluator["version"], evaluator["runtime"],
+                   packet["evaluator_environment"]["digest"], packet["sandbox_implementation"], packet["task"]),
+                  (sealed["evaluator_id"], sealed["evaluator_version"], environment,
+                   environment, sealed["sandbox"], sealed["task"]), "evaluator identity")
+    elif public is not None:
+        evaluator = packet["evidence"]["evaluator"]
+        _matching((evaluator["evaluator_id"], evaluator["version"], packet["task"]),
+                  (public["evaluator_id"], public["evaluator_version"], public["task"]), "evaluator identity")
+
+
+def _observation_bindings(packet, sealed, public):
+    from .agent_profiles import projection_fingerprint
+
+    evidence = packet["evidence"]
+    observed = {item["predicate_id"]: item for item in packet["checks"]}
+    states = {key: item["state"] for key, item in observed.items()}
+    summary = {item["predicate_id"]: item["state"] for item in evidence["checks"]}
+    _matching((len(packet["checks"]), len(evidence["checks"]), summary),
+              (len(states), len(states), states), "predicate observations")
+    for field, state in (("verified", "PASS"), ("unresolved", "UNKNOWN")):
+        _matching(set(evidence[field]), {key for key, value in states.items() if value == state},
+                  "observations and " + field)
+    checks = sealed["checks"] if sealed is not None else public["public_checks"] if public is not None else []
+    for check in checks:
+        actual = observed.get(check["requirement"]["predicate_id"])
+        _require(actual is not None, "Evaluator check lacks a retained observation")
+        _matching((actual["check_fingerprint"], actual["classification"]),
+                  (projection_fingerprint(check), check["requirement"]["classification"]), "check identity")
+
+
 def validate_bindings(documents):
     from .agent_profiles import projection_fingerprint
     task = documents.get("repository-task")
@@ -111,6 +170,7 @@ def validate_bindings(documents):
     sealed = documents.get("repository-evaluator-sealed")
     candidate = documents.get("repository-candidate")
     packet = documents.get("repository-evidence")
+    _evaluator_bindings(public, sealed, packet)
     if task is not None:
         for document, field in ((context, "context_manifest"), (public, "public_evaluation"), (sealed, "sealed_evaluator")):
             if document is not None:
@@ -120,6 +180,7 @@ def validate_bindings(documents):
             _matching((task["source"], task["task"], task["environment"]),
                       (context["source"], context["selection"]["task"], context["selection"]["environment"]), "context binding")
     if packet is not None:
+        _sandbox_bindings(packet)
         _matching(packet["evidence"]["candidate"]["fingerprint"], projection_fingerprint(packet["candidate"]), "candidate fingerprint")
         _matching(packet["evidence"]["candidate"]["reference"], "git:" + packet["candidate"]["source"]["commit"], "candidate commit")
         _matching(packet["contract_fingerprint"], packet["candidate"]["contract_fingerprint"], "contract")
@@ -132,9 +193,4 @@ def validate_bindings(documents):
         for document, field in ((sealed, "evaluator_profile"), (context, "context_manifest")):
             if document is not None:
                 _matching(packet[field]["digest"], projection_fingerprint(document), field)
-        observed = {item["predicate_id"]: item for item in packet["checks"]}
-        for check in (sealed["checks"] if sealed is not None else public["public_checks"] if public is not None else []):
-            actual = observed.get(check["requirement"]["predicate_id"])
-            _require(actual is not None, "Evaluator check lacks a retained observation")
-            _matching((actual["check_fingerprint"], actual["classification"]),
-                      (projection_fingerprint(check), check["requirement"]["classification"]), "check identity")
+        _observation_bindings(packet, sealed, public)

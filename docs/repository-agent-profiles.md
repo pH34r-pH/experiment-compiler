@@ -17,6 +17,8 @@ Use complete normalized Long-Haul JSON exports, including default/null fields. M
 
 Repository profile packages admit only their explicitly typed JSON records and the package manifest. Unclassified payloads, raw logs, hidden tests, alternative schemas, and unlisted members are rejected. Legacy `EvidencePacket` extras are forbidden, and public diagnostic fields admit only the pinned evaluator's fixed outcome labels and predicate references. Digest fields cannot carry raw output. Records declaring private classification are rejected from public packages; these checks do not authenticate the classification. Actual public eligibility still requires reviewed resource-policy admission outside the package's assertions.
 
+When a package includes both evaluator views, the public record must match the sealed profile's public projection. The packet must identify the same task, evaluator and version. With a sealed profile, the runtime, environment fingerprint and sandbox reference must also match. Retained sandbox execution facts bind to their receipt and environment. Each predicate appears once in each set of observations, with consistent states and verified and unresolved lists. A correctly recorded failure or timeout remains valid evidence of that outcome.
+
 ## Private-check disclosure gate
 
 Long-Haul #245 identified a disclosure problem in the original #243 profile: bare hashes of low-entropy private inputs, expected outputs, or an entire sealed profile can support dictionary guesses. A schema-valid digest is therefore insufficient public-disclosure evidence.
