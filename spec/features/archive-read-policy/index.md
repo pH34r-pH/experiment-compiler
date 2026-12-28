@@ -3,7 +3,7 @@ schema_version: 1
 document_id: experiment-compiler/archive-read-policy
 role: feature
 feature_id: archive-read-policy
-revision: 3
+revision: 4
 target_status: mature-complete-product
 approval_status: proposed
 artifact_acceptance: candidate-review
@@ -16,9 +16,9 @@ qualifiers: [living-spec-paradigm, brownfield-onboarded]
 
 ## Product description
 
-An archive read policy is an optional, caller-owned set of operational budgets applied while reading a Compiled Experiment ZIP archive. It protects the reading process from oversized or highly compressed archives. It is a local resource decision, not a property of a valid Compiled Experiment: a package refused under one policy can be valid and readable under another.
+An archive read policy is a caller-owned set of operational budgets applied while reading a Compiled Experiment ZIP archive. The command-line readers use conservative local budgets by default; operators can explicitly disable them for trusted internal inputs. It protects the reading process from oversized or highly compressed archives. It is a local resource decision, not a property of a valid Compiled Experiment: a package refused under one policy can be valid and readable under another.
 
-A policy has four independent budgets, each optional: the maximum expanded bytes of one member, the maximum expanded bytes across all members, the maximum number of members, and the maximum expanded-to-compressed ratio of one member. Members include the package manifest. An unset budget imposes no limit, and reading without a policy imposes none.
+A policy has four independent budgets, each optional: the maximum expanded bytes of one member, the maximum expanded bytes across all members, the maximum number of members, and the maximum expanded-to-compressed ratio of one member. Members include the package manifest. An unset budget imposes no limit, and a library caller that supplies no policy imposes none. CLI reader commands start with conservative budgets, and explicit per-budget options override those defaults. `--no-budgets` disables all CLI budgets.
 
 Readers check the archive's declared inventory against the policy before opening any member, then count the bytes actually expanded while reading and check them again before keeping them. A member reader returns each member's SHA-256 digest and size, and keeps the member's bytes only when the caller asks for them. Operators set budgets with command-line options on the commands that read packages.
 
@@ -26,9 +26,9 @@ Readers check the archive's declared inventory against the policy before opening
 
 | Story | Actor and outcome | Independent acceptance scenarios |
 | --- | --- | --- |
-| ARP-US1 | An operator reads an untrusted package under local budgets | AS1: a package whose declared and observed sizes, member count and compression ratios are all at or below the set budgets is read normally. AS2: a package exceeding any set budget is refused with a resource-policy refusal that names the budget, its limit, the observed value and the member when one applies, before the oversized data is kept. AS3: with no budgets set, no resource refusal occurs. |
+| ARP-US1 | An operator reads an untrusted package under local budgets | AS1: a package whose declared and observed sizes, member count and compression ratios are all at or below the set budgets is read normally. AS2: a package exceeding any set budget is refused with a resource-policy refusal that names the budget, its limit, the observed value and the member when one applies, before the oversized data is kept. AS3: a library read with no budgets set has no resource refusal; a CLI read uses conservative budgets unless `--no-budgets` is supplied. |
 | ARP-US2 | A library caller hashes members in one pass | AS1: reading a member returns its SHA-256 digest and size, and returns its bytes only when capture is requested. AS2: a member whose expanded size differs from its declared size is rejected as a malformed package. |
-| ARP-US3 | An operator sets budgets on the command line | AS1: each budget option accepts a positive integer. AS2: a zero, negative or non-integer value is rejected as a usage error. AS3: giving no budget options produces no policy. AS4: integer text written with a plus sign, surrounding spaces or underscores between digits is accepted as the integer it denotes. |
+| ARP-US3 | An operator sets budgets on the command line | AS1: each budget option accepts a positive integer. AS2: a zero, negative or non-integer value is rejected as a usage error. AS3: giving no budget options produces the conservative policy; `--no-budgets` produces no policy. Explicit budget options override the matching conservative value. AS4: integer text written with a plus sign, surrounding spaces or underscores between digits is accepted as the integer it denotes. |
 
 ## Functional requirements
 
@@ -42,7 +42,7 @@ Readers check the archive's declared inventory against the policy before opening
 | ARP-FR-006 | A member exceeds the compression-ratio budget when its expanded bytes are greater than its compressed bytes multiplied by the budget. |
 | ARP-FR-007 | A budget refusal is a resource-policy error, which is a kind of package error, carrying the budget name, the limit and the member name. Member-bytes, total-bytes and compression-ratio refusals name the member whose bytes reached the budget; a member-count refusal names no member. Its message states that local resource policy refused the package, names the member when present, and states which budget exceeded which limit. |
 | ARP-FR-008 | Reading a member returns its lowercase hexadecimal SHA-256 digest and its expanded size, and returns its bytes only when capture is requested; otherwise the returned bytes are empty. A member whose observed expanded size differs from its declared size is rejected with a package error naming the member. |
-| ARP-FR-009 | The command-line options `--max-member-bytes`, `--max-total-bytes`, `--max-members` and `--max-compression-ratio` each accept a positive integer and reject anything else as a usage error stating that a positive integer is expected. When none is given, no policy is created; when any is given, a policy with exactly the given budgets is created. The set of these option names without leading dashes is exposed as `ARCHIVE_POLICY_OPTIONS` so other command definitions can refer to them. |
+| ARP-FR-009 | The command-line options `--max-member-bytes`, `--max-total-bytes`, `--max-members` and `--max-compression-ratio` each accept a positive integer and reject anything else as a usage error stating that a positive integer is expected. When none is given, the conservative policy is created; explicit values override matching defaults. `--no-budgets` disables the policy and cannot be combined with explicit budget options. The set of these option names without leading dashes is exposed as `ARCHIVE_POLICY_OPTIONS` so other command definitions can refer to them. |
 | ARP-FR-010 | A budget refusal also carries the observed value that exceeded the limit as `observed`, and its message states that observed value. |
 | ARP-FR-011 | For a compression-ratio refusal, the observed value is the member's expanded bytes divided by its compressed bytes, rounded up. A member whose compressed size is 0 is refused for the ratio budget whenever its expanded bytes are greater than 0, and its observed value is its expanded bytes; a member with 0 expanded bytes is never refused for the ratio budget. |
 | ARP-FR-012 | The reader's `total_bytes` counts every observed expanded byte it has read, including the bytes whose reading triggered a refusal, so after a refusal for the total budget `total_bytes` is greater than the limit. |
@@ -57,4 +57,4 @@ Readers check the archive's declared inventory against the policy before opening
 
 ## Boundaries
 
-Refusal behavior for corrupt or truncated archives, which the ZIP library reports itself, is unspecified. This feature does not decide whether a package is valid, which commands expose the options, or how verification and execution use the reader; those areas are unspecified. It does not bound JSON parsing memory or process resources.
+Refusal behavior for corrupt or truncated archives, which the ZIP library reports itself, is unspecified. This feature does not decide whether a package is valid, which commands expose the options, or how library callers choose a policy; library callers retain full control. The CLI policy limits expanded archive bytes before JSON parsing but does not bound other process resources. Compile has no format-level size ceiling and does not apply archive read budgets.

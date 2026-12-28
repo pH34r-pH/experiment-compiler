@@ -1,6 +1,6 @@
 ---
 artifact: independent-test-contract
-revision: 3
+revision: 4
 acceptance: candidate-review
 ---
 
@@ -17,7 +17,7 @@ Cases are authored from the accepted specification. Expected results never come 
 | ARP-005 | ARP-FR-006, ARP-FR-003, ARP-SC-001 | A compressible member with expanded size E and compressed size C. Ratio budgets ceil(E/C) and ceil(E/C) - 1. | The first is accepted; the second is refused for the ratio budget naming the member. |
 | ARP-006 | ARP-FR-007, ARP-SC-001 | Trigger a member-bytes refusal, a total-bytes refusal and a member-count refusal. | All are resource-policy errors and package errors with budget and limit; the member-bytes and total-bytes refusals carry and name the member; the count refusal has no member; messages state the local refusal and which budget exceeded which limit. |
 | ARP-007 | ARP-FR-008, ARP-SC-001 | Read a member with and without capture; read a member whose declared size is larger than its content. | Digest equals SHA-256 of the content; size is the content length; bytes are empty without capture and equal the content with capture; the size mismatch raises a package error naming the member. |
-| ARP-008 | ARP-FR-009, ARP-SC-001 | Parse each option with valid and invalid values, and parse no options; inspect the exposed option-name set. | Valid values produce a policy with exactly those budgets; 0, -1, 1.5 and text are usage errors mentioning a positive integer; no options produce no policy; `ARCHIVE_POLICY_OPTIONS` is exactly the four names without dashes. |
+| ARP-008 | ARP-FR-009, ARP-SC-001 | Parse each option with valid and invalid values, parse no options, `--no-budgets`, explicit override and conflicting options; inspect the exposed option-name set. | Valid values produce a policy with exactly those budgets; 0, -1, 1.5 and text are usage errors mentioning a positive integer; no options produce conservative budgets; `--no-budgets` produces no policy; explicit values override the corresponding conservative fields; `ARCHIVE_POLICY_OPTIONS` is exactly the four names without dashes. |
 | ARP-010 | ARP-FR-011, ARP-SC-001 | A member declared as 100 expanded and 7 compressed bytes with ratio budget 3; a member declared as 5 expanded and 0 compressed bytes with ratio budget 1; a member declared as 0 expanded and 0 compressed bytes with ratio budget 1. | The first refusal has `observed` 15 (ceiling of 100/7); the second is refused with `observed` 5; the third is not refused. |
 | ARP-011 | ARP-FR-012, ARP-SC-001 | A one-member archive of 10 bytes, total budget 15. Read it twice. | The second read is refused for the total budget and `total_bytes` is then greater than 15. |
 | ARP-012 | ARP-FR-013, ARP-SC-001 | Two members with `max_members` 1 and `max_member_bytes` 1: one member of 1000 bytes with `max_member_bytes`, `max_total_bytes` and `max_compression_ratio` all exceeded; the same member with only total bytes and ratio exceeded. | Member count is named first; then member bytes; then total bytes when member bytes is not exceeded. |

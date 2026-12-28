@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import shutil
+import sys
 import zipfile
 from pathlib import Path
 from typing import BinaryIO
@@ -18,9 +19,10 @@ def _member(name: str, size: int) -> zipfile.ZipInfo:
     info.file_size = size
     # ZipFile.open with a supplied ZipInfo ignores the archive's compresslevel.
     # Python 3.13 made this per-member setting public.
-    if hasattr(info, "compress_level"):
+    if sys.version_info >= (3, 13):
         info.compress_level = LEVEL
     else:
+        # Validated on Python 3.11.4 through 3.12; ZipInfo has no public per-member setting there.
         info._compresslevel = LEVEL
     return info
 

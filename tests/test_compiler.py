@@ -106,6 +106,14 @@ def _fixture_archive(members: list[tuple[str, bytes]], manifest: bytes | None = 
 
 
 class CompilerTests(unittest.TestCase):
+    def test_recipe_read_has_operational_byte_ceiling(self):
+        from experiment_compiler.core import RECIPE_MAX_BYTES
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "oversized.json"
+            path.write_bytes(b" " * (RECIPE_MAX_BYTES + 1))
+            with self.assertRaisesRegex(PackageError, "caller resource budget"):
+                load_recipe(path)
+
     def test_cwl_resource_unit_conversions_are_conservative_and_reject_unknown(self):
         # The smallest valid positive budgets are part of the admission boundary.
         self.assertEqual(bytes_to_mib_minimum(1), 1)

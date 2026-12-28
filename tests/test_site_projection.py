@@ -8,13 +8,19 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from build_pages_site import render_catalog, render_detail
+from build_pages_site import build_site, render_catalog, render_detail
 
 from experiment_compiler.catalog import resolve_article_reference
 from experiment_compiler.core import PackageError, compile_package
 
 
 class SiteProjectionTest(unittest.TestCase):
+    def test_build_site_refuses_protected_destinations_before_removal(self):
+        recipes = ROOT / "examples"
+        for target in (ROOT, ROOT.parent, recipes):
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, "protected build destination"):
+                build_site(target, recipes)
+
     def test_readable_result_keeps_protocol_execution_and_science_separate(self):
         record = {'id': 'mixed-example', 'title': 'An optimizer comparison',
                   'lifecycle': {'creativeWorkStatus': 'Draft', 'attemptCount': 1},

@@ -36,6 +36,12 @@ def main() -> int:
 
 def build_site(destination: Path, recipes_root: Path) -> int:
     """Generate the catalog, detail pages, and ZIPs from the supplied recipe tree."""
+    resolved_destination = destination.resolve()
+    resolved_root = ROOT.resolve()
+    resolved_recipes = recipes_root.resolve()
+    if (resolved_destination == resolved_root or resolved_root.is_relative_to(resolved_destination) or
+            resolved_destination == resolved_recipes or resolved_recipes.is_relative_to(resolved_destination)):
+        raise ValueError(f"Refusing to remove protected build destination: {destination}")
     if destination.exists():
         shutil.rmtree(destination)
     destination.mkdir(parents=True)
