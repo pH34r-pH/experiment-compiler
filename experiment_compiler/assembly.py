@@ -51,6 +51,9 @@ def compile_source_closure(temporary: Path, output: Path, source_directory: Path
     }
     recipe_path.write_bytes(canonical(compiled_recipe))
 
+    if source_directory.exists():
+        raise FileExistsError(f"Source directory already exists: {source_directory}")
+    source_directory.parent.mkdir(parents=True, exist_ok=True)
     source_staging = Path(tempfile.mkdtemp(prefix=".compiled-experiment-source-", dir=source_directory.parent))
     source_published = False
     try:
