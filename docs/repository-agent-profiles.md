@@ -53,6 +53,35 @@ experiment-compiler verify-trajectory package.zip result.json semantic-trace.jso
 
 The command checks the verifier's installed source identity, verifies the canonical result and trace through Long-Haul, then binds the attempt to the package's exact repository task and context. When the package retains a frozen candidate, the result must identify that candidate. The receipt preserves the terminal outcome, event count, candidate disposition, and acceptance state. The existing resource admission, private evaluator disclosure, publication, and corpus-use gates still apply. [Installed source metadata](https://packaging.python.org/en/latest/specifications/direct-url/)
 
+### Public wheel pilot readback
+
+The [Long Haul pilot](https://github.com/pH34r-pH/long-haul/actions/runs/52212186535)
+retained worker results and evaluator packets but omitted the task document.
+The [recovered fixture](../tests/fixtures/wheel-pilot-task-v1.json) is a reconstruction.
+Its projection fingerprint matches the repository extension digest in all three
+terminal results. It contains references and digests only.
+
+To reproduce the fixture, use the [pilot source](https://github.com/pH34r-pH/long-haul/tree/db4d2c2448732128b0215669732e4e60faa0f623/tests).
+Use the candidate base, task, context manifest and sealed evaluator reference
+from the retained packet. Use the report's Pi environment digest and the
+security receipt's runtime tree with the pinned Pi toolchain definition.
+Derive the public evaluator reference and development partition from
+`repository_pilot.py` and preserve the repository work defaults. The sealed
+reference identifies the historical evaluator. This procedure does not
+rebuild that evaluator or rerun its checks.
+
+With the trajectory extra installed, set `COMPILER_PILOT_ARCHIVE` to the
+original `public-wheel-v1-52212186535-1.zip` and run
+`python -m unittest discover -s tests -p test_public_pilot_packets.py -v`.
+The test pins the ZIP before reading members and creates new private
+packages locally. Without the ZIP, only the task fixture test runs.
+
+All three terminal traces matched their packets. Replacing A's packet
+with E's failed the attempt check despite an identical candidate. The
+earlier B checkpoint has no evaluator packet and is outside this check.
+The retained public and sealed checks failed in every arm. Readback grants
+neither acceptance nor training eligibility.
+
 ## Corpus file readback
 
 Use the existing `governed-corpus` reference in a `private-evaluator` package.

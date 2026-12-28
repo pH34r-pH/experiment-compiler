@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "profile": "repository-work-v1",
+  "source": {
+    "repository_id": "pH34r-pH/long-haul",
+    "visibility": "public",
+    "data_class": "public",
+    "commit": "8d1115eb73c1f5303b98a726d3e16e90e60fada2",
+    "tree": "5963b23bc870f1ccdee6be711b1ae78614a762f0",
+    "materials": []
+  },
+  "task": {
+    "reference": "urn:fixture:wheel-v1",
+    "digest": "sha256:230e149e4f1b19eed5efe0afd1c0b219d764dc9a388fade7e6ab2f83877accbf"
+  },
+  "environment": {
+    "reference": "urn:fixture:pi-environment",
+    "digest": "sha256:591dc69ba29fc2ec303bddaba60f992c07880a1af0334ef54dc4260b8eaf2e3f"
+  },
+  "toolchain": {
+    "reference": "urn:long-haul:pi-toolchain:1.5.2",
+    "digest": "sha256:f84076504c68fe1331447cf36e5f80b519a52615d24b35c87703d8f41c537e87"
+  },
+  "context_manifest": {
+    "reference": "artifact:context",
+    "digest": "sha256:c5be357a1d0842ab95f5b29d8000904a72bc3ba8384c35ab6ee0d174d37d2002"
+  },
+  "public_evaluation": {
+    "reference": "urn:long-haul:repository-evaluator:public",
+    "digest": "sha256:83cd421b88f43f77f63877403bb0897f345dba7e3b3b8c29810c95b8513097e3"
+  },
+  "sealed_evaluator": {
+    "reference": "urn:long-haul:evaluator:sealed",
+    "digest": "sha256:68e2eb06b82eca08cc3398b4b71b172b0924a1fac85f7b9bd8cd30d4a67874d2"
+  },
+  "candidate_form": "tree",
+  "dependency_policy": "offline",
+  "cache_policy": "disabled",
+  "dependency_cache": null,
+  "network_policy": "none",
+  "network_profile": null,
+  "partition_references": [
+    {
+      "reference": "urn:fixture:wheel-development",
+      "digest": "sha256:c6ba04177bc37569d95a70fe958f714053020ed4f4f492e147bc07504616e64a"
+    }
+  ]
+}
