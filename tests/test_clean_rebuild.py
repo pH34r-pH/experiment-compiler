@@ -333,7 +333,7 @@ class CleanRebuildHandoffTests(unittest.TestCase):
         for replacement in (json.dumps({**receipt, "status": "failed"}), json.dumps(receipt) + " "):
             with self.subTest(replacement=replacement[-10:]):
                 path.write_text(json.dumps(receipt))
-                def change_evidence(*args, **kwargs):
+                def change_evidence(*args, replacement=replacement, **kwargs):
                     path.write_text(replacement)
                     return subprocess.CompletedProcess(args[0], 0)
                 with patch.object(sys, "argv", args), patch.dict(os.environ, {"GITHUB_REPOSITORY": "fixture/compiler"}), \
