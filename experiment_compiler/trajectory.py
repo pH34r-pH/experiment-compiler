@@ -17,7 +17,7 @@ TRAJECTORY_SOURCE = {
 BOUND_QUALIFICATION = "readback-required"
 TRACE_REFERENCE = "artifact:semantic-trace-v1"
 RESULT_FINGERPRINT = re.compile(r"sha256:[0-9a-f]{64}")
-HARNESS_SHA256 = "8f5ead47da8c4552928bbe061c174e43298c982039513db49e30656960d5cb0d"
+HARNESS_SHA256 = "745d244896d65e007c5a7c4ac782b7b17e18991d6827804ed79dd096aac3e021"
 
 
 def is_bound_trajectory(reference: dict) -> bool:
