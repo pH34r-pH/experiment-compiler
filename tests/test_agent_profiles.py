@@ -1,5 +1,7 @@
 """Repository profile admission preserves identity without granting acceptance."""
 import copy
+import hashlib
+import importlib.metadata
 import importlib.util
 import json
 import stat
@@ -13,7 +15,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from offline_fixture_helpers import offline_operations
-from repository_profile_helpers import composed_records, projected_trajectory, retained_trajectory
+from repository_profile_helpers import (
+    composed_records,
+    projected_trajectory,
+    retained_trajectory,
+)
 
 from experiment_compiler.agent_profiles import SOURCE, projection_fingerprint
 from experiment_compiler.archive_policy import PackageReadPolicy, ResourcePolicyError
@@ -26,8 +32,18 @@ from experiment_compiler.core import (
     verify_bytes,
     verify_package,
 )
-from experiment_compiler.corpus import CROISSANT_REFERENCE, CROISSANT_SOURCE, verify_corpus
-from experiment_compiler.trajectory import BOUND_QUALIFICATION, TRACE_REFERENCE, TRAJECTORY_SOURCE, verify_trajectory
+from experiment_compiler.corpus import (
+    CROISSANT_REFERENCE,
+    CROISSANT_SOURCE,
+    verify_corpus,
+)
+from experiment_compiler.trajectory import (
+    BOUND_QUALIFICATION,
+    HARNESS_SHA256,
+    TRACE_REFERENCE,
+    TRAJECTORY_SOURCE,
+    verify_trajectory,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 HAS_TRAJECTORY_EXTRA = importlib.util.find_spec("long_haul") is not None
@@ -41,6 +57,14 @@ def trajectory_reference(fingerprint, digest):
 
 @unittest.skipUnless(importlib.util.find_spec("jsonschema"), "install the repository extra for profile tests")
 class RepositoryAgentProfileTests(unittest.TestCase):
+    @unittest.skipUnless(HAS_TRAJECTORY_EXTRA, "install the pinned trajectory extra")
+    def test_trajectory_source_and_harness_pins_match_installed_distribution(self):
+        distribution = importlib.metadata.distribution("long-haul")
+        harness = Path(distribution.locate_file("long_haul/work/harness.py"))
+        normalized = harness.read_bytes().replace(b"\r\n", b"\n")
+        self.assertEqual(TRAJECTORY_SOURCE["commit"], "5fb9c9f3d3d7a18e4529226826b0c5e49cb9ae5b")
+        self.assertEqual(hashlib.sha256(normalized).hexdigest(), HARNESS_SHA256)
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)

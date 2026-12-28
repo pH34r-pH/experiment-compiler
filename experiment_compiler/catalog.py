@@ -35,7 +35,7 @@ MemberReader = Callable[[str], bytes]
 
 
 @contextmanager
-def _projection_reader(recipe: dict, root: Path) -> Iterator[MemberReader]:
+def _projection_reader(recipe: dict, root: Path, package_path: Path | None = None) -> Iterator[MemberReader]:
     """Keep a pinned projection on the same bytes that passed verification."""
     sources = {item["path"]: item["source"] for item in recipe["members"]}
 
@@ -48,13 +48,23 @@ def _projection_reader(recipe: dict, root: Path) -> Iterator[MemberReader]:
         # Only a prospective lifecycle description may omit the full closure.
         yield lambda name: bounded_read(_source(root, source_name(name)))
         return
-    with tempfile.TemporaryDirectory(prefix="compiled-experiment-catalog-") as temporary:
-        with _verified_build(recipe, root, Path(temporary)) as (package, _), zipfile.ZipFile(package) as archive:
+    if package_path is not None:
+        from .core import verify_package
+        verify_package(package_path, expected_sha256=recipe["expectedPackage"]["sha256"])
+        with zipfile.ZipFile(package_path) as archive:
             def read(name: str) -> bytes:
                 source_name(name)
                 return archive.read(name)
 
             yield read
+        return
+    with tempfile.TemporaryDirectory(prefix="compiled-experiment-catalog-") as temporary, \
+            _verified_build(recipe, root, Path(temporary)) as (package, _), zipfile.ZipFile(package) as archive:
+        def read(name: str) -> bytes:
+            source_name(name)
+            return archive.read(name)
+
+        yield read
 
 
 def _json_member(read: MemberReader, package_path: str) -> dict | list:
@@ -97,7 +107,7 @@ def _attach_optional_publication_metadata(descriptor: dict, recipe: dict) -> Non
         descriptor["archivalRelease"] = recipe["archivalRelease"]
 
 
-def describe_recipe(recipe_path: Path) -> dict:
+def describe_recipe(recipe_path: Path, package_path: Path | None = None) -> dict:
     """Project a verified package, or an explicitly unpinned lifecycle preview."""
     recipe = load_recipe(recipe_path)
     expected = recipe.get("expectedPackage")
@@ -111,7 +121,7 @@ def describe_recipe(recipe_path: Path) -> dict:
         project = _describe_lifecycle_recipe
     else:
         raise PackageError("describe requires a Compiled Experiment profile")
-    with _projection_reader(recipe, recipe_path.parent.resolve()) as read:
+    with _projection_reader(recipe, recipe_path.parent.resolve(), package_path) as read:
         return project(recipe, read)
 
 

@@ -40,6 +40,18 @@ class EncodingRoundTripTests(unittest.TestCase):
         self.assertEqual(verify_package(package, recipe=reviewed)["packageSha256"], built["packageSha256"])
         return path, reviewed, built
 
+    def test_assembly_creates_missing_destination_parent_directories(self):
+        fixture = EXAMPLES / "linear-regression-plan-v1"
+        recipe = load_recipe(fixture / "experiment.json")
+        files = {row["path"]: (fixture / row["source"]).read_bytes() for row in recipe["members"]}
+        stage = self.root / "stage"
+        stage.mkdir()
+        parent = self.root / "missing-parent" / "final"
+        output, source = parent / "result.zip", parent / "result.source"
+        built = compile_source_closure(stage, output, source, files, recipe, "stage.zip")
+        reviewed = load_recipe(source / "experiment.json")
+        self.assertEqual(verify_package(output, recipe=reviewed)["packageSha256"], built["packageSha256"])
+
     def check_roundtrip(self, total):
         path, recipe, built = self.export(total)
         complete = recipe["expectedPackage"]

@@ -1,10 +1,19 @@
 """Shared deterministic source-closure assembly for lifecycle artifacts."""
 from __future__ import annotations
 
+import os
 import shutil
+import tempfile
 from pathlib import Path
 
-from .core import MANIFEST, _publish_new_file, canonical, compile_package, sha256, unique_paths
+from .core import (
+    MANIFEST,
+    _publish_new_file,
+    canonical,
+    compile_package,
+    sha256,
+    unique_paths,
+)
 
 
 def compile_source_closure(temporary: Path, output: Path, source_directory: Path,
@@ -42,11 +51,20 @@ def compile_source_closure(temporary: Path, output: Path, source_directory: Path
     }
     recipe_path.write_bytes(canonical(compiled_recipe))
 
-    source_directory.mkdir(parents=True)
+    if source_directory.exists():
+        raise FileExistsError(f"Source directory already exists: {source_directory}")
+    source_directory.parent.mkdir(parents=True, exist_ok=True)
+    source_staging = Path(tempfile.mkdtemp(prefix=".compiled-experiment-source-", dir=source_directory.parent))
+    source_published = False
     try:
-        shutil.copytree(stage, source_directory, dirs_exist_ok=True)
+        shutil.copytree(stage, source_staging, dirs_exist_ok=True)
+        os.replace(source_staging, source_directory)
+        source_published = True
         _publish_new_file(temporary_package, output)
     except BaseException:
-        shutil.rmtree(source_directory, ignore_errors=True)
+        if source_published:
+            shutil.rmtree(source_directory, ignore_errors=True)
         raise
+    finally:
+        shutil.rmtree(source_staging, ignore_errors=True)
     return result
