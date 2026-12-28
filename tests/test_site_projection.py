@@ -3,8 +3,10 @@ import html
 import json
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -15,6 +17,14 @@ from experiment_compiler.core import PackageError, compile_package
 
 
 class SiteProjectionTest(unittest.TestCase):
+    def test_site_build_compiles_each_recipe_once(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary) / "site"
+            recipes = ROOT / "examples/linear-regression-v1"
+            with patch("build_pages_site.compile_package", wraps=compile_package) as compile_once:
+                self.assertEqual(build_site(destination, recipes), 1)
+            self.assertEqual(compile_once.call_count, 1)
+
     def test_build_site_refuses_protected_destinations_before_removal(self):
         recipes = ROOT / "examples"
         for target in (ROOT, ROOT.parent, recipes):

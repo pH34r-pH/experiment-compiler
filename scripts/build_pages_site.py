@@ -16,7 +16,7 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from experiment_compiler.catalog import describe_catalog, discover_recipes
+from experiment_compiler.catalog import describe_recipe, discover_recipes
 from experiment_compiler.core import (
     _validate_archival_release,
     _validate_related_articles,
@@ -52,21 +52,23 @@ def build_site(destination: Path, recipes_root: Path) -> int:
     shutil.copy2(ROOT / "site/data/article-reference-v1.schema.json",
                  destination / "data/article-reference-v1.schema.json")
 
-    catalog = describe_catalog(recipes_root)
     package_dir = destination / "packages"
     package_dir.mkdir(parents=True)
     details_dir = destination / "experiments"
     details_dir.mkdir()
-    for recipe_path, descriptor in zip(discover_recipes(recipes_root), catalog["experiments"], strict=True):
-        report = compile_package(recipe_path, package_dir / f"{descriptor['id']}.zip")
-        (package_dir / f"{descriptor['id']}.zip").rename(
-            package_dir / f"{report['packageSha256']}.zip")
+    experiments = []
+    for recipe_index, recipe_path in enumerate(discover_recipes(recipes_root)):
+        built_package = package_dir / f".recipe-{recipe_index}.zip"
+        report = compile_package(recipe_path, built_package)
+        descriptor = describe_recipe(recipe_path, built_package)
+        built_package.rename(package_dir / f"{report['packageSha256']}.zip")
         descriptor["package"] = {"sha256": report["packageSha256"], "size": report["packageSizeBytes"]}
         descriptor["detailUrl"] = f"/experiments/{quote(descriptor['id'])}/"
         descriptor["backlinks"] = descriptor.get("backlinks", [])
         detail = details_dir / descriptor["id"]
         detail.mkdir()
         (detail / "index.html").write_text(render_detail(descriptor), encoding="utf-8")
+        experiments.append(descriptor)
 
     data = {
         "schemaVersion": 2,
@@ -74,18 +76,18 @@ def build_site(destination: Path, recipes_root: Path) -> int:
             "name": "Experiment Compiler",
             "repository": "https://github.com/pH34r-pH/experiment-compiler",
         },
-        "experiments": catalog["experiments"],
+        "experiments": experiments,
     }
     index = (ROOT / "site/index.html").read_text(encoding="utf-8")
     marker = "<!-- GENERATED_CATALOG -->"
     if index.count(marker) != 1:
         raise ValueError("site/index.html must contain one generated catalog marker")
-    index = index.replace(marker, render_catalog(catalog["experiments"]))
+    index = index.replace(marker, render_catalog(experiments))
     (destination / "index.html").write_text(index, encoding="utf-8")
     data_dir = destination / "data"
     (data_dir / "experiments.json").write_bytes(canonical(data))
     (destination / ".nojekyll").write_text("")
-    return len(catalog["experiments"])
+    return len(experiments)
 
 
 def _family_groups(experiments: list[dict]) -> list[tuple[dict | None, list[dict]]]:
@@ -337,8 +339,8 @@ def render_archival_release(experiment: dict) -> str:
         return "Not archived / no DOI declared. Package integrity and reproducibility do not require a DOI."
     _validate_archival_release(archival)
     parts = [
-        f'<a href="{html.escape(archival["releaseUrl"], quote=True)}" target="_blank" rel="noreferrer">'
-        f'{html.escape(archival["repository"])}@{html.escape(archival["releaseTag"])}</a>'
+        (f'<a href="{html.escape(archival["releaseUrl"], quote=True)}" target="_blank" rel="noreferrer">'
+         f'{html.escape(archival["repository"])}@{html.escape(archival["releaseTag"])}</a>')
     ]
     if "doi" in archival:
         doi = archival["doi"]

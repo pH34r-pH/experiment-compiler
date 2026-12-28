@@ -14,16 +14,21 @@ import tempfile
 import time
 from contextlib import ExitStack
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from . import runner_admission, runner_process, runner_receipts
 from .archive_policy import PackageReadPolicy
-from .core import PackageError, canonical, compile_package, json_value, sha256_file
+from .core import (
+    PackageError,
+    _publish_new_file,
+    canonical,
+    compile_package,
+    json_value,
+    sha256_file,
+)
 from .diagnostics import failure_diagnostics, report_failure
-from .runner_receipts import sha256_bytes as sha256_bytes
-
 
 _LOGGER = logging.getLogger(__name__)
 _WORKFLOW_MEMBERS = ("experiment/workflow.cwl", "experiment/job.yml")
@@ -199,26 +204,19 @@ def _compile_attempt_result(state: _AttemptExecution, augmented: dict[str, runne
         recipe_path.write_bytes(canonical(_attempt_recipe(stage, state, augmented, run_id, experiment_id, title)))
         prepared_package = publication_stage / "result.zip"
         result = compile_package(recipe_path, prepared_package)
-        source_identity = None
-        output_identity = None
+        source_staging = Path(tempfile.mkdtemp(prefix=".compiled-experiment-source-", dir=source_directory.parent))
+        source_published = False
         try:
-            source_directory.mkdir()
-            source_identity = source_directory.stat()
-            shutil.copytree(stage, source_directory, dirs_exist_ok=True)
-            with output.open("xb") as stream:
-                output_identity = os.fstat(stream.fileno())
-                with prepared_package.open("rb") as prepared:
-                    shutil.copyfileobj(prepared, stream, length=1024 * 1024)
+            shutil.copytree(stage, source_staging, dirs_exist_ok=True)
+            os.replace(source_staging, source_directory)
+            source_published = True
+            _publish_new_file(prepared_package, output)
         except BaseException:
-            if output_identity is not None and output.exists():
-                current = output.stat()
-                if (current.st_dev, current.st_ino) == (output_identity.st_dev, output_identity.st_ino):
-                    output.unlink()
-            if source_identity is not None and source_directory.exists():
-                current = source_directory.stat()
-                if (current.st_dev, current.st_ino) == (source_identity.st_dev, source_identity.st_ino):
-                    shutil.rmtree(source_directory)
+            if source_published:
+                shutil.rmtree(source_directory, ignore_errors=True)
             raise
+        finally:
+            shutil.rmtree(source_staging, ignore_errors=True)
     result["executionStatus"] = (
         "failed" if execution["returnCode"] or execution["timedOut"] or execution["collectionErrors"]
         else "succeeded"
@@ -232,7 +230,7 @@ def _compile_attempt_result(state: _AttemptExecution, augmented: dict[str, runne
 def _retain_failed_attempt(attempt_directory: Path, temporary: Path, receipt: dict,
                            started: float, exc: BaseException) -> None:
     runner_receipts._finish_attempt(receipt, runner_receipts._AttemptStatus.FAILED)
-    receipt.update(endedAt=datetime.now(timezone.utc).isoformat(), wallSeconds=time.monotonic() - started)
+    receipt.update(endedAt=datetime.now(UTC).isoformat(), wallSeconds=time.monotonic() - started)
     receipt["collectionErrors"] = list(receipt["collectionErrors"]) + [
         f"Attempt failed: {type(exc).__name__}: {str(exc)[:4096]}"
     ]
@@ -269,7 +267,7 @@ def _run_retained_attempt(state: _AttemptExecution) -> dict:
                 state.attempt_directory, execution["containerJournal"]["sha256"]
             )
             phase = "evidence-assembly"
-            ended = datetime.now(timezone.utc)
+            ended = datetime.now(UTC)
             timing = {"created": state.created, "ended": ended,
                       "elapsed": time.monotonic() - state.started}
             augmented, run_id, attempt_members = runner_receipts._attempt_evidence(
@@ -335,7 +333,7 @@ def _run_verified_package(package: runner_admission._VerifiedRunPackage, output:
         attempt_directory = output.with_name(output.stem + ".attempt")
         if attempt_directory.exists():
             raise PackageError("run attempt directory already exists; attempts are never overwritten")
-    created = datetime.now(timezone.utc)
+    created = datetime.now(UTC)
     started = time.monotonic()
     execution = {"returnCode": None, "timedOut": False, "stdout": b"", "stderr": b"",
                  "outputs": {}, "provenance": {}, "collectionErrors": [],
@@ -361,7 +359,7 @@ def _run_verified_package(package: runner_admission._VerifiedRunPackage, output:
         report_failure(_LOGGER, "run", "controller-preflight", receipt=receipt, error=exc)
         runner_receipts._transition_process(receipt, runner_receipts._ProcessPhase.NOT_STARTED)
         runner_receipts._finish_attempt(receipt, runner_receipts._AttemptStatus.FAILED)
-        receipt.update(endedAt=datetime.now(timezone.utc).isoformat(),
+        receipt.update(endedAt=datetime.now(UTC).isoformat(),
                        containerCleanup={"state": runner_receipts._CleanupState.NOT_STARTED, "engine": runner_admission._container_engine(runner),
                                         "containerCount": 0, "absentCount": 0, "allAbsent": False},
                        collectionErrors=[f"Attempt preflight failed before workflow launch: {type(exc).__name__}: {str(exc)[:1024]}"])

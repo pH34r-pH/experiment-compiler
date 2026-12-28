@@ -12,7 +12,7 @@ from .core import PackageError, bounded_read, json_value, sha256, verify_package
 
 TRAJECTORY_SOURCE = {
     "repository": "pH34r-pH/long-haul",
-    "commit": "64c81d31fc8193cd2ff9e96a8df1751f86f8a21c",
+    "commit": "5fb9c9f3d3d7a18e4529226826b0c5e49cb9ae5b",
 }
 BOUND_QUALIFICATION = "readback-required"
 TRACE_REFERENCE = "artifact:semantic-trace-v1"
