@@ -135,9 +135,14 @@ class ArchiveReadPolicyCases(unittest.TestCase):
     def test_ARP_008_command_line_options(self) -> None:
         parser = argparse.ArgumentParser(prog="reader", exit_on_error=False)
         add_archive_policy_options(parser)
-        self.assertIsNone(archive_policy_from_args(parser.parse_args([])))
+        self.assertEqual(archive_policy_from_args(parser.parse_args([])), PackageReadPolicy.conservative())
         policy = archive_policy_from_args(parser.parse_args(["--max-members", "3", "--max-total-bytes", "100"]))
-        self.assertEqual(policy, PackageReadPolicy(max_members=3, max_total_bytes=100))
+        self.assertEqual(policy, PackageReadPolicy(max_members=3, max_total_bytes=100,
+                                                   max_member_bytes=64 * 1024 * 1024,
+                                                   max_compression_ratio=200))
+        self.assertIsNone(archive_policy_from_args(parser.parse_args(["--no-budgets"])))
+        with self.assertRaises(PackageError):
+            archive_policy_from_args(parser.parse_args(["--no-budgets", "--max-members", "3"]))
         self.assertEqual(ARCHIVE_POLICY_OPTIONS,
                          {"max-member-bytes", "max-total-bytes", "max-members", "max-compression-ratio"})
         for option in ("--max-member-bytes", "--max-total-bytes", "--max-members", "--max-compression-ratio"):

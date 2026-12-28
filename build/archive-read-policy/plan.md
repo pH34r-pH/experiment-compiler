@@ -1,6 +1,6 @@
 ---
 artifact: implementation-plan
-revision: 3
+revision: 4
 acceptance: candidate-review
 ---
 
@@ -25,7 +25,7 @@ This plan owns the technical choices for the archive read policy. Behavior and a
 | `PackageReadPolicy` dataclass | Retain | Validated, immutable budgets (ARP-FR-001, ARP-FR-002). |
 | `ResourcePolicyError` subclass of `PackageError` | Retain | Lets callers distinguish a local refusal from a malformed package while still catching both, and reports the observed value (ARP-FR-007, ARP-FR-010). |
 | `ArchiveMemberReader` | Retain | Single-pass hashing with optional capture and observed-byte checks (ARP-FR-005, ARP-FR-008). |
-| CLI option helpers | Retain | One definition shared by every package-reading command (ARP-FR-009). |
+| CLI option helpers | Retain | One definition shared by every package-reading command; conservative defaults, explicit overrides and `--no-budgets` are applied consistently (ARP-FR-009). |
 
 **Objective and preserved acceptance.** Preserve every ARP requirement; no performance claim is made.
 

@@ -43,10 +43,9 @@ class PackageReadPolicy:
         """A starting policy for reading a package from an untrusted source.
 
         This is an operator's local safety ceiling, not a property of a valid Compiled Experiment (which has no format-level
-        size limit), so it is never applied by default.  It refuses the amplification family where a few kilobytes expand to
-        tens of megabytes of parsed JSON (such a member compresses at several hundred to one) and bounds the work and memory
-        of everything else.  Override any field by constructing the policy yourself, or by passing an explicit limit next to
-        ``--conservative-budgets``.
+        size limit). CLI package readers use it by default, while library callers choose their policy explicitly. It refuses
+        highly amplified members and bounds the work and memory of everything else. Override any field with an explicit CLI
+        limit or by constructing a policy directly.
         """
         return cls(max_member_bytes=64 * 1024 * 1024, max_total_bytes=1024 * 1024 * 1024, max_members=10_000, max_compression_ratio=200)
 

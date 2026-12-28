@@ -1,9 +1,4 @@
-"""An opt-in conservative archive budget (F-EC-4).
-
-``verify`` has no default budget on purpose: the repository documents that size ceilings are an operator's local policy, not a
-property of a valid Compiled Experiment.  The cost is that a 1.5 KB package can make the verifier parse megabytes of JSON.
-``PackageReadPolicy.conservative()`` / ``--conservative-budgets`` is a ready-made operator policy; it is never applied by default.
-"""
+"""Conservative CLI archive budgets protect untrusted package reads by default."""
 from __future__ import annotations
 
 import argparse
@@ -39,9 +34,12 @@ class PolicyTests(unittest.TestCase):
             self.assertTrue(type(value) is int and value > 0, name)
         self.assertLess(policy.max_member_bytes, policy.max_total_bytes)
 
-    def test_nothing_changes_by_default(self) -> None:
-        self.assertIsNone(archive_policy_from_args(parse()))
-        self.assertEqual(archive_policy_from_args(parse("--max-members", "5")), PackageReadPolicy(max_members=5))
+    def test_cli_uses_conservative_budgets_and_supports_explicit_opt_out(self) -> None:
+        self.assertEqual(archive_policy_from_args(parse()), PackageReadPolicy.conservative())
+        self.assertIsNone(archive_policy_from_args(parse("--no-budgets")))
+        custom = archive_policy_from_args(parse("--max-members", "5"))
+        self.assertEqual(custom.max_members, 5)
+        self.assertEqual(custom.max_member_bytes, PackageReadPolicy.conservative().max_member_bytes)
 
     def test_the_flag_selects_the_preset_and_explicit_limits_override_it(self) -> None:
         self.assertEqual(archive_policy_from_args(parse("--conservative-budgets")), PackageReadPolicy.conservative())
@@ -132,15 +130,15 @@ class CommandLineTests(AmplifierMixin, unittest.TestCase):
         env = {**os.environ, "PYTHONPATH": str(ROOT), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
         return subprocess.run([sys.executable, "-m", "experiment_compiler", *args], capture_output=True, text=True, env=env, cwd=self.dir)
 
-    def test_verify_with_the_flag_refuses_the_amplifier_and_without_it_does_not(self) -> None:
+    def test_verify_defaults_to_budget_and_no_budgets_is_explicit_opt_out(self) -> None:
         package = self.amplifier(200_000)
-        plain = self.run_cli("verify", str(package))
-        self.assertEqual(plain.returncode, 0, plain.stderr)
-        guarded = self.run_cli("verify", str(package), "--conservative-budgets")
+        guarded = self.run_cli("verify", str(package))
         self.assertNotEqual(guarded.returncode, 0)
         self.assertIn("max_compression_ratio", guarded.stderr + guarded.stdout)
-        relaxed = self.run_cli("verify", str(package), "--conservative-budgets", "--max-compression-ratio", "100000")
+        relaxed = self.run_cli("verify", str(package), "--max-compression-ratio", "100000")
         self.assertEqual(relaxed.returncode, 0, relaxed.stderr)
+        unbudgeted = self.run_cli("verify", str(package), "--no-budgets")
+        self.assertEqual(unbudgeted.returncode, 0, unbudgeted.stderr)
 
 
 if __name__ == "__main__":

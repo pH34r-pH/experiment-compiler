@@ -13,6 +13,7 @@ import zipfile
 from pathlib import Path
 
 from .assembly import compile_source_closure
+from .source_paths import resolve_source_path
 from .core import (MANIFEST, PackageError, bounded_read,
                    canonical, json_value, load_recipe, safe_path, sha256,
                    validate_lifecycle_crate, verify_bytes)
@@ -152,13 +153,7 @@ def _stage_recipe(recipe_path: Path, destination: Path) -> tuple[dict, dict[str,
     files: dict[str, bytes] = {}
     root = recipe_path.parent.resolve()
     for item in recipe["members"]:
-        source = root
-        for part in safe_path(item["source"]).split("/"):
-            source = source / part
-            if source.is_symlink():
-                raise PackageError(f"Source symlinks are not permitted: {item['source']}")
-        if not source.resolve().is_relative_to(root):
-            raise PackageError("Source escapes recipe directory")
+        source = resolve_source_path(root, item["source"])
         data = bounded_read(source)
         if len(data) != item["size"] or sha256(data) != item["sha256"]:
             raise PackageError(f"Source integrity mismatch: {item['source']}")

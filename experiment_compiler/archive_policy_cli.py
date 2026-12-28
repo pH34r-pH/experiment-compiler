@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import argparse
-import dataclasses
+from dataclasses import replace
 
-from .archive_policy import PackageReadPolicy
+from .archive_policy import PackageError, PackageReadPolicy
 
 
 _OPTIONS = {
@@ -28,16 +28,17 @@ def _positive_integer(value: str) -> int:
 
 def add_archive_policy_options(parser: argparse.ArgumentParser) -> None:
     group = parser.add_argument_group("optional local archive resource policy")
-    group.add_argument(
-        "--conservative-budgets", action="store_true",
-        help="start from PackageReadPolicy.conservative() (an operator ceiling for untrusted packages); explicit limits below override it",
-    )
+    group.add_argument("--no-budgets", action="store_true",
+                       help="disable local archive resource budgets (operator use for trusted inputs)")
+    group.add_argument("--conservative-budgets", action="store_true", help=argparse.SUPPRESS)
     for name, help_text in _OPTIONS.items():
         group.add_argument("--" + name.replace("_", "-"), type=_positive_integer, help=help_text)
 
 
 def archive_policy_from_args(args: argparse.Namespace) -> PackageReadPolicy | None:
-    explicit = {name: getattr(args, name) for name in _OPTIONS if getattr(args, name) is not None}
-    if getattr(args, "conservative_budgets", False):
-        return dataclasses.replace(PackageReadPolicy.conservative(), **explicit)
-    return PackageReadPolicy(**explicit) if explicit else None
+    explicit = {name: getattr(args, name, None) for name in _OPTIONS if getattr(args, name, None) is not None}
+    if getattr(args, "no_budgets", False):
+        if explicit:
+            raise PackageError("--no-budgets cannot be combined with explicit archive budgets")
+        return None
+    return replace(PackageReadPolicy.conservative(), **explicit)
