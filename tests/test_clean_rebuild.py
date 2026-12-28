@@ -322,6 +322,43 @@ class CleanRebuildHandoffTests(unittest.TestCase):
                          "packageSha256": self.digest, "publicationAuthorized": False})
         return subprocess.CompletedProcess(command, 0)
 
+    def test_publication_rejects_evidence_changed_during_signature_verification(self):
+        with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
+            import verify_publication_attestations as publication
+
+        receipt = self.rebuild(self.package.read_bytes())
+        path = self.root / (self.digest + ".clean-rebuild.json")
+        args = ["verify", "--site", str(self.root), "--source-commit", self.commit, "--output", str(self.root)]
+        candidate = self.recipe, self.package, self.digest
+        for replacement in (json.dumps({**receipt, "status": "failed"}), json.dumps(receipt) + " "):
+            with self.subTest(replacement=replacement[-10:]):
+                path.write_text(json.dumps(receipt))
+                def change_evidence(*args, replacement=replacement, **kwargs):
+                    path.write_text(replacement)
+                    return subprocess.CompletedProcess(args[0], 0)
+                with patch.object(sys, "argv", args), patch.dict(os.environ, {"GITHUB_REPOSITORY": "fixture/compiler"}), \
+                        patch.object(publication, "publication_candidates", return_value=[candidate]), \
+                        patch.object(publication.subprocess, "run", side_effect=change_evidence), \
+                        self.assertRaisesRegex(PackageError, "evidence changed"):
+                    publication.main()
+
+    def test_publication_rejects_candidate_changed_after_component_returns(self):
+        with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
+            import verify_publication_attestations as publication
+
+        receipt = self.rebuild(self.package.read_bytes())
+        (self.root / (self.digest + ".clean-rebuild.json")).write_text(json.dumps(receipt))
+        args = ["verify", "--site", str(self.root), "--source-commit", self.commit, "--output", str(self.root)]
+        def change_candidate(*args, **kwargs):
+            data = self.package.read_bytes()
+            self.package.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+            return subprocess.CompletedProcess(args[0], 0)
+        with patch.object(sys, "argv", args), patch.dict(os.environ, {"GITHUB_REPOSITORY": "fixture/compiler"}), \
+                patch.object(publication, "publication_candidates", return_value=[(self.recipe, self.package, self.digest)]), \
+                patch.object(publication.subprocess, "run", side_effect=change_candidate), \
+                self.assertRaisesRegex(PackageError, "candidate changed"):
+            publication.main()
+
     def _native_result(self, command, **kwargs):
         self.assertEqual(command[:4], [str(self.verifier), "attestation", "verify", str(self.package.resolve())])
         for option, value in (("--repo", "fixture/compiler"), ("--source-digest", self.commit),

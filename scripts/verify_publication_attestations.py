@@ -43,7 +43,9 @@ def main():
     args = parser.parse_args()
     repository = os.environ["GITHUB_REPOSITORY"]
     for recipe, package, digest in publication_candidates(args.site):
-        clean = json_value(bounded_read(args.output / (digest + ".clean-rebuild.json")))
+        clean_path = args.output / (digest + ".clean-rebuild.json")
+        clean_bytes = bounded_read(clean_path)
+        clean = json_value(clean_bytes)
         _check_clean_rebuild(clean, args.source_commit, recipe, package, digest)
         parameters = {"package": str(package), "expected-sha256": digest, "repository": repository,
             "source-commit": args.source_commit, "signer-workflow": repository + "/.github/workflows/lifecycle.yml",
@@ -59,6 +61,11 @@ def main():
                 raise
             print("Publication attestation command failed.", file=sys.stderr)
             return 1
+        if bounded_read(clean_path) != clean_bytes:
+            raise PackageError("Clean rebuild evidence changed during signature verification")
+        _check_clean_rebuild(clean, args.source_commit, recipe, package, digest)
+        if sha256_file(package) != digest:
+            raise PackageError("Publication candidate changed during signature verification")
     return 0
 
 
